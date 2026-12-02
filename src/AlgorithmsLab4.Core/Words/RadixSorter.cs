@@ -14,7 +14,10 @@ public static class RadixSorter
     /// <summary>
     /// Сортирует массив на месте. Возвращает количество операций с символами.
     /// </summary>
-    public static long Sort(string[] words)
+    public static long Sort(string[] words) => Sort(words, null);
+
+    /// <summary>Передаёт результат каждого прохода. Буфер доступен только на время вызова обработчика.</summary>
+    public static long Sort(string[] words, Action<int, IReadOnlyList<string>>? onPass)
     {
         ArgumentNullException.ThrowIfNull(words);
         if (words.Length < 2)
@@ -62,6 +65,7 @@ public static class RadixSorter
 
             operations += source.Length;
             (source, target) = (target, source);
+            onPass?.Invoke(position, source);
         }
 
         if (!ReferenceEquals(source, words))

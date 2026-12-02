@@ -28,6 +28,56 @@ public sealed class WordSorterTests
     }
 
     [Fact]
+    public void QuickSortTrace_ReportsActualPartitionAndInsertionRanges()
+    {
+        var words = Enumerable.Range(1, 24).Reverse().Select(number => $"{number:D2}").ToArray();
+        var expected = words.Order(StringComparer.Ordinal).ToArray();
+        var partitions = 0;
+        var insertions = 0;
+
+        QuickSorter.Sort(words, step =>
+        {
+            if (step.Pivot is { } pivot)
+            {
+                partitions++;
+                Assert.All(words[step.Low..step.LessEnd], word => Assert.True(string.CompareOrdinal(word, pivot) < 0));
+                Assert.All(words[step.LessEnd..step.Next], word => Assert.Equal(pivot, word));
+                Assert.All(words[(step.UnclassifiedEnd + 1)..(step.High + 1)],
+                    word => Assert.True(string.CompareOrdinal(word, pivot) > 0));
+            }
+            else if (step.Current is { } current)
+            {
+                insertions++;
+                Assert.Equal(current, words[step.LessEnd]);
+                var prefix = words[step.Low..step.Next];
+                Assert.Equal(prefix.Order(StringComparer.Ordinal), prefix);
+            }
+        });
+
+        Assert.True(partitions > 0);
+        Assert.True(insertions > 0);
+        Assert.Equal(expected, words);
+    }
+
+    [Fact]
+    public void RadixSortTrace_ReportsStableOrderAfterEachPosition()
+    {
+        string[] words = ["яма", "я", "кот", "котик", "кот", "c"];
+        var expected = (string[])words.Clone();
+        var positions = new List<int>();
+
+        RadixSorter.Sort(words, (position, sorted) =>
+        {
+            positions.Add(position);
+            expected = expected.OrderBy(word => position < word.Length ? word[position] : '\0').ToArray();
+            Assert.Equal(expected, sorted);
+        });
+
+        Assert.Equal([4, 3, 2, 1, 0], positions);
+        Assert.Equal(expected, words);
+    }
+
+    [Fact]
     public void Tokenizer_IgnoresPunctuationAndNormalizesCase()
     {
         var words = WordTokenizer.Tokenize("Don't stop! The FOX, the dog... and the fox.");

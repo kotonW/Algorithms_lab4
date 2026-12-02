@@ -9,7 +9,9 @@ public static class QuickSorter
 {
     private const int SmallRangeThreshold = 16;
 
-    public static SortMetrics Sort(string[] words)
+    public static SortMetrics Sort(string[] words) => Sort(words, null);
+
+    public static SortMetrics Sort(string[] words, Action<QuickSortStep>? onStep)
     {
         ArgumentNullException.ThrowIfNull(words);
         long comparisons = 0;
@@ -17,7 +19,7 @@ public static class QuickSorter
 
         if (words.Length > 1)
         {
-            SortRange(words, 0, words.Length - 1, ref comparisons, ref swaps);
+            SortRange(words, 0, words.Length - 1, ref comparisons, ref swaps, onStep);
         }
 
         return new SortMetrics(comparisons, swaps);
@@ -28,13 +30,14 @@ public static class QuickSorter
         int low,
         int high,
         ref long comparisons,
-        ref long swaps)
+        ref long swaps,
+        Action<QuickSortStep>? onStep)
     {
         while (low < high)
         {
             if (high - low < SmallRangeThreshold)
             {
-                InsertionSort(words, low, high, ref comparisons, ref swaps);
+                InsertionSort(words, low, high, ref comparisons, ref swaps, onStep);
                 return;
             }
 
@@ -45,9 +48,11 @@ public static class QuickSorter
             var index = low;
             var greater = high;
 
+            onStep?.Invoke(new QuickSortStep(low, high, less, index, greater, pivot, null, 0));
             while (index <= greater)
             {
-                var comparison = string.CompareOrdinal(words[index], pivot);
+                var current = words[index];
+                var comparison = string.CompareOrdinal(current, pivot);
                 comparisons++;
 
                 if (comparison < 0)
@@ -75,18 +80,20 @@ public static class QuickSorter
                 {
                     index++;
                 }
+
+                onStep?.Invoke(new QuickSortStep(low, high, less, index, greater, pivot, current, comparison));
             }
 
             // Рекурсивно обрабатываем меньшую часть, а большую — циклом.
             // Так глубина стека остаётся небольшой.
             if (less - low < high - greater)
             {
-                SortRange(words, low, less - 1, ref comparisons, ref swaps);
+                SortRange(words, low, less - 1, ref comparisons, ref swaps, onStep);
                 low = greater + 1;
             }
             else
             {
-                SortRange(words, greater + 1, high, ref comparisons, ref swaps);
+                SortRange(words, greater + 1, high, ref comparisons, ref swaps, onStep);
                 high = less - 1;
             }
         }
@@ -97,8 +104,10 @@ public static class QuickSorter
         int low,
         int high,
         ref long comparisons,
-        ref long swaps)
+        ref long swaps,
+        Action<QuickSortStep>? onStep)
     {
+        onStep?.Invoke(new QuickSortStep(low, high, low, low + 1, high, null, null, 0));
         for (var index = low + 1; index <= high; index++)
         {
             var current = words[index];
@@ -119,9 +128,14 @@ public static class QuickSorter
             }
 
             words[position + 1] = current;
+            onStep?.Invoke(new QuickSortStep(low, high, position + 1, index + 1, high, null, current, 0));
         }
     }
 
     private static void Swap(string[] words, int left, int right)
         => (words[left], words[right]) = (words[right], words[left]);
 }
+
+/// <summary>Границы групп после сравнения с опорным словом или после вставки.</summary>
+public sealed record QuickSortStep(
+    int Low, int High, int LessEnd, int Next, int UnclassifiedEnd, string? Pivot, string? Current, int Comparison);

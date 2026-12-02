@@ -1,5 +1,6 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:views="using:AlgorithmsLab4.App.Views"
              xmlns:vm="using:AlgorithmsLab4.App.ViewModels"
              x:Class="AlgorithmsLab4.App.Views.WordLabView"
              x:DataType="vm:WordLabViewModel">
@@ -50,6 +51,26 @@
             </StackPanel>
           </Grid>
           <TextBlock Classes="muted" Text="{Binding Status}" />
+        </StackPanel>
+      </Border>
+
+      <Border Classes="panel" Padding="16">
+        <StackPanel Spacing="8">
+          <TextBlock Classes="app-title" Text="Сортировка слов по шагам" />
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <ComboBox SelectedIndex="{Binding VisualAlgorithmIndex, Mode=TwoWay}" AutomationProperties.Name="Алгоритм визуализации">
+              <ComboBoxItem Content="QuickSort" />
+              <ComboBoxItem Content="Radix sort" />
+            </ComboBox>
+            <Button Classes="ghost" Content="Назад" Command="{Binding VisualBackCommand}" IsEnabled="{Binding CanVisualBack}" />
+            <Button Classes="primary" Content="Вперёд" Command="{Binding VisualForwardCommand}" IsEnabled="{Binding CanVisualForward}" />
+            <TextBlock Classes="mono" VerticalAlignment="Center" Text="{Binding VisualProgress}" />
+          </StackPanel>
+          <TextBlock Classes="muted" Text="{Binding VisualScope}" IsVisible="{Binding HasVisualSteps}" />
+          <TextBlock Classes="info" Text="{Binding VisualExplanation}" TextWrapping="Wrap" />
+          <ScrollViewer MaxHeight="360" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <views:SortFrameView DataContext="{Binding VisualFrame}" />
+          </ScrollViewer>
         </StackPanel>
       </Border>
 
