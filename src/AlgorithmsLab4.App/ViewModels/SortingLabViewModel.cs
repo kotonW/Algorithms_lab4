@@ -1,3 +1,4 @@
+using AlgorithmsLab4.App.Controls;
 using AlgorithmsLab4.Core.Sorting;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -31,6 +32,8 @@ public sealed partial class SortingLabViewModel : ViewModelBase
     private int[] _swapPrefix = [];
     private string _startExplanation = string.Empty;
     private bool _finishLogged;
+    private int[] _displayValues = [];
+    private IReadOnlyList<HeapTreeItem> _heapItems = [];
 
     [ObservableProperty]
     private AlgorithmOption _selectedAlgorithm;
@@ -97,7 +100,7 @@ public sealed partial class SortingLabViewModel : ViewModelBase
                 SortAlgorithm.QuickSort,
                 "Быстрая сортировка Хоара",
                 "Усовершенствованная группа · QuickSort",
-                "Выбирается опорный элемент. Все элементы меньше него отправляются влево, больше — вправо. Затем та же операция повторяется для левой и правой частей. Используется схема Ломуто.",
+                "Опорный элемент выбирается в середине диапазона и остаётся на своём месте — в начало его не переносят. Два указателя идут с двух сторон: левый ищет элементы не меньше опорного, правый — не больше, после чего они меняют местами «неправильные» пары. После разделения опорный элемент уже стоит на окончательной позиции и в рекурсию не попадает; та же операция повторяется для левой и правой частей.",
                 "Сложность: в среднем O(n log n), в худшем O(n²). Память: O(log n) под стек."),
         ];
 
@@ -110,6 +113,38 @@ public sealed partial class SortingLabViewModel : ViewModelBase
     public ObservableCollection<BarViewModel> Bars { get; } = [];
 
     public ObservableCollection<LogEntryViewModel> Log { get; } = [];
+
+    /// <summary>Вершины пирамиды для визуализации HeapSort (только для этого алгоритма).</summary>
+    public IReadOnlyList<HeapTreeItem> HeapItems => _heapItems;
+
+    public double HeapTreeHeight => 250;
+
+    /// <summary>Дерево показываем только для пирамидальной сортировки.</summary>
+    public bool IsHeapAlgorithm => SelectedAlgorithm.Value == SortAlgorithm.HeapSort;
+
+    /// <summary>Подпись над деревом: поясняет связи «родитель — дети» и цвета.</summary>
+    public string HeapCaption
+    {
+        get
+        {
+            if (!IsHeapAlgorithm)
+            {
+                return string.Empty;
+            }
+
+            if (_displayValues.Length > HeapTreeView.MaxNodes)
+            {
+                return $"Пирамида из {_displayValues.Length} элементов не показана: дерево читается до {HeapTreeView.MaxNodes} вершин. Уменьшите массив.";
+            }
+
+            if (_heapItems.Count == 0)
+            {
+                return "До запуска дерево пустое: нажмите «Старт» или «Пошагово» — каждый шаг добавит одну вершину.";
+            }
+
+            return "Родитель a[i] связан с детьми a[2i+1] и a[2i+2] · жёлтый — сравнение, красный — обмен, зелёный — готово";
+        }
+    }
 
     public string DelayLabel => DelayMs <= 0 ? "без задержки" : $"{DelayMs:0} мс";
 
@@ -152,6 +187,12 @@ public sealed partial class SortingLabViewModel : ViewModelBase
         OnPropertyChanged(nameof(AlgorithmDescription));
         OnPropertyChanged(nameof(AlgorithmComplexity));
         OnPropertyChanged(nameof(AlgorithmGroup));
+        OnPropertyChanged(nameof(IsHeapAlgorithm));
+        OnPropertyChanged(nameof(HeapCaption));
+
+        // До старта сортировки дерево не показываем: оно появится по шагам,
+        // когда алгоритм начнёт добавлять вершины.
+        UpdateHeapTree(_displayValues, 0);
     }
 
     partial void OnIsPlayingChanged(bool value) => NotifyState();
@@ -403,6 +444,12 @@ public sealed partial class SortingLabViewModel : ViewModelBase
         _playCts = null;
         _events = null;
         _finishLogged = false;
+        _sortedIndices.Clear();
+        if (_heapItems.Count > 0)
+        {
+            SetHeapItems([]);
+        }
+
         IsPlaying = false;
         NotifyState();
     }
@@ -454,6 +501,7 @@ public sealed partial class SortingLabViewModel : ViewModelBase
         Swaps = _swapPrefix[position];
 
         var values = position == 0 ? _initialValues : events[position - 1].Values;
+        _displayValues = values;
         var max = values.Length == 0 ? 1 : values.Max();
         for (var index = 0; index < Bars.Count && index < values.Length; index++)
         {
@@ -464,12 +512,20 @@ public sealed partial class SortingLabViewModel : ViewModelBase
         if (position == events.Length)
         {
             MarkAllSorted();
+            _sortedIndices.Clear();
+            for (var index = 0; index < values.Length; index++)
+            {
+                _sortedIndices.Add(index);
+            }
+
+            UpdateHeapTree(values, values.Length);
             Explanation = $"Массив отсортирован. Алгоритм «{SelectedAlgorithm.Title}» сделал {Comparisons} сравнений и {Swaps} перестановок.";
             return;
         }
 
         _sortedIndices.Clear();
         var pivotIndex = -1;
+        var heapNodeCount = 0;
         for (var index = 0; index < position; index++)
         {
             var past = events[index];
@@ -480,26 +536,61 @@ public sealed partial class SortingLabViewModel : ViewModelBase
             else if (past.Kind == SortEventKind.MarkSorted)
             {
                 _sortedIndices.Add(past.SortedIndex);
-                pivotIndex = -1;
+                if (past.SortedIndex == pivotIndex)
+                {
+                    pivotIndex = -1;
+                }
+            }
+            else if (past.Kind == SortEventKind.Swap && pivotIndex >= 0)
+            {
+                // Опорный элемент мог участвовать в обмене и переехать.
+                // Отслеживаем его новое положение, чтобы подсветка не отставала.
+                if (past.IndexA == pivotIndex)
+                {
+                    pivotIndex = past.IndexB;
+                }
+                else if (past.IndexB == pivotIndex)
+                {
+                    pivotIndex = past.IndexA;
+                }
+            }
+            else if (past.Kind == SortEventKind.NodeAdded)
+            {
+                // Дерево растёт ровно на одну вершину за шаг.
+                heapNodeCount++;
             }
         }
 
         if (position == 0)
         {
             Explanation = _startExplanation;
+            UpdateHeapTree(values, 0);
             return;
         }
 
         var last = events[position - 1];
+        var activeA = -1;
+        var activeB = -1;
+        var activeState = HeapNodeState.Normal;
         switch (last.Kind)
         {
             case SortEventKind.Compare:
                 SetFill(last.IndexA, AppPalette.Compare);
                 SetFill(last.IndexB, AppPalette.Compare);
+                activeA = last.IndexA;
+                activeB = last.IndexB;
+                activeState = HeapNodeState.Compare;
                 break;
             case SortEventKind.Swap:
                 SetFill(last.IndexA, AppPalette.Swap);
                 SetFill(last.IndexB, AppPalette.Swap);
+                activeA = last.IndexA;
+                activeB = last.IndexB;
+                activeState = HeapNodeState.Swap;
+                break;
+            case SortEventKind.Pivot:
+                activeA = last.IndexA;
+                activeState = HeapNodeState.Pivot;
                 break;
         }
 
@@ -517,6 +608,65 @@ public sealed partial class SortingLabViewModel : ViewModelBase
         {
             Explanation = last.Explanation;
         }
+
+        UpdateHeapTree(values, heapNodeCount, activeA, activeB, activeState);
+    }
+
+    /// <summary>
+    /// Перестраивает дерево пирамиды по текущему массиву. <paramref name="visibleCount"/>
+    /// задаёт, сколько вершин уже добавлено: до старта это ноль, во время
+    /// построения дерева — по одной за шаг. Активные вершины подсвечиваются
+    /// цветом сравнения, обмена или опорного элемента, а уже отсортированные —
+    /// зелёным.
+    /// </summary>
+    private void UpdateHeapTree(
+        int[] values,
+        int visibleCount,
+        int activeA = -1,
+        int activeB = -1,
+        HeapNodeState activeState = HeapNodeState.Normal)
+    {
+        if (!IsHeapAlgorithm || values.Length == 0 || values.Length > HeapTreeView.MaxNodes)
+        {
+            ClearHeapItems();
+            return;
+        }
+
+        var count = Math.Clamp(visibleCount, 0, values.Length);
+        if (count == 0)
+        {
+            ClearHeapItems();
+            return;
+        }
+
+        var items = new HeapTreeItem[count];
+        for (var index = 0; index < count; index++)
+        {
+            var state = _sortedIndices.Contains(index)
+                ? HeapNodeState.Sorted
+                : (index == activeA || index == activeB) && activeState != HeapNodeState.Normal
+                    ? activeState
+                    : HeapNodeState.Normal;
+
+            items[index] = new HeapTreeItem(index, values[index], state);
+        }
+
+        SetHeapItems(items);
+    }
+
+    private void ClearHeapItems()
+    {
+        if (_heapItems.Count > 0)
+        {
+            SetHeapItems([]);
+        }
+    }
+
+    private void SetHeapItems(IReadOnlyList<HeapTreeItem> items)
+    {
+        _heapItems = items;
+        OnPropertyChanged(nameof(HeapItems));
+        OnPropertyChanged(nameof(HeapCaption));
     }
 
     private void UpdateStatus()
@@ -588,6 +738,7 @@ public sealed partial class SortingLabViewModel : ViewModelBase
     private void BuildBars(int[] values)
     {
         ArrayLength = values.Length;
+        _displayValues = values;
         _sortedIndices.Clear();
         var max = values.Length == 0 ? 1 : values.Max();
         var showLabels = values.Length <= 32;
@@ -597,6 +748,9 @@ public sealed partial class SortingLabViewModel : ViewModelBase
         {
             Bars.Add(new BarViewModel(value, max, showLabels));
         }
+
+        // До запуска алгоритма дерево пустое: вершины появятся по шагам.
+        UpdateHeapTree(values, 0);
     }
 
     private void MarkAllSorted()

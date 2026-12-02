@@ -56,4 +56,60 @@ public sealed class SortRunnerTests
 
         Assert.Equal(new[] { 1, 2, 4, 5, 8 }, values);
     }
+
+    [Fact]
+    public void HeapSort_AddsTreeNodesOneByOneBeforeSorting()
+    {
+        var source = new[] { 5, 1, 4, 2, 8 };
+        var values = (int[])source.Clone();
+        var events = SortRunner.Run(SortAlgorithm.HeapSort, values).ToList();
+
+        var nodeEvents = events.TakeWhile(sortEvent => sortEvent.Kind == SortEventKind.NodeAdded).ToList();
+        Assert.Equal(source.Length, nodeEvents.Count);
+
+        for (var index = 0; index < nodeEvents.Count; index++)
+        {
+            Assert.Equal(index, nodeEvents[index].IndexA);
+            Assert.Equal(source[index], nodeEvents[index].ValueA);
+            Assert.Equal(source, nodeEvents[index].Values);
+        }
+
+        Assert.DoesNotContain(
+            events.Skip(nodeEvents.Count),
+            sortEvent => sortEvent.Kind == SortEventKind.NodeAdded);
+    }
+
+    [Fact]
+    public void QuickSort_MarksElementOnlyWhenItReachesFinalPosition()
+    {
+        var random = new Random(7);
+
+        for (var iteration = 0; iteration < 120; iteration++)
+        {
+            var size = random.Next(1, 60);
+            var source = new int[size];
+            for (var index = 0; index < size; index++)
+            {
+                source[index] = random.Next(0, 20);
+            }
+
+            var expected = (int[])source.Clone();
+            Array.Sort(expected);
+
+            var values = (int[])source.Clone();
+            var events = SortRunner.Run(SortAlgorithm.QuickSort, values).ToList();
+            var marked = new HashSet<int>();
+
+            foreach (var sortEvent in events.Where(sortEvent => sortEvent.Kind == SortEventKind.MarkSorted))
+            {
+                Assert.Equal(expected[sortEvent.SortedIndex], sortEvent.ValueA);
+                Assert.True(
+                    marked.Add(sortEvent.SortedIndex),
+                    $"Индекс {sortEvent.SortedIndex} отмечен отсортированным повторно.");
+            }
+
+            Assert.Equal(source.Length, marked.Count);
+            Assert.Equal(expected, values);
+        }
+    }
 }

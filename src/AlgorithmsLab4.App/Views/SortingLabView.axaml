@@ -1,5 +1,6 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="using:AlgorithmsLab4.App.Controls"
              xmlns:vm="using:AlgorithmsLab4.App.ViewModels"
              x:Class="AlgorithmsLab4.App.Views.SortingLabView"
              x:DataType="vm:SortingLabViewModel">
@@ -126,7 +127,7 @@
 
         <StackPanel Spacing="16">
           <Border Classes="panel" Padding="16">
-            <Grid RowDefinitions="Auto,Auto,Auto" RowSpacing="12">
+            <Grid RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="12">
               <Grid ColumnDefinitions="*,Auto">
                 <StackPanel Spacing="2">
                   <TextBlock Classes="section" Text="ВИЗУАЛИЗАЦИЯ" />
@@ -138,6 +139,29 @@
               </Grid>
 
               <Border Grid.Row="1"
+                      IsVisible="{Binding IsHeapAlgorithm}"
+                      Background="{DynamicResource AppChartBackgroundBrush}"
+                      BorderBrush="{DynamicResource AppBorderBrush}"
+                      BorderThickness="1"
+                      CornerRadius="10"
+                      Padding="12,10">
+                <Grid RowDefinitions="Auto,Auto" RowSpacing="6">
+                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                    <StackPanel Spacing="2">
+                      <TextBlock Classes="section" Text="ДЕРЕВО ПИРАМИДЫ" Margin="0" />
+                      <TextBlock Classes="muted" FontSize="11" Text="{Binding HeapCaption}" />
+                    </StackPanel>
+                    <Border Grid.Column="1" Classes="chip" Margin="0" VerticalAlignment="Center">
+                      <TextBlock Text="по шагам" Classes="muted" FontSize="10.5" />
+                    </Border>
+                  </Grid>
+                  <controls:HeapTreeView Grid.Row="1"
+                                         Height="{Binding HeapTreeHeight}"
+                                         Items="{Binding HeapItems}" />
+                </Grid>
+              </Border>
+
+              <Border Grid.Row="2"
                       Height="324"
                       Background="{DynamicResource AppChartBackgroundBrush}"
                       BorderBrush="{DynamicResource AppBorderBrush}"
@@ -171,7 +195,7 @@
                 </ItemsControl>
               </Border>
 
-              <Grid Grid.Row="2" RowDefinitions="Auto,Auto" RowSpacing="10">
+              <Grid Grid.Row="3" RowDefinitions="Auto,Auto" RowSpacing="10">
                 <WrapPanel>
                   <Border Classes="legend-item" Margin="0,0,6,0">
                     <StackPanel Orientation="Horizontal" Spacing="6">

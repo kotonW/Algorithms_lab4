@@ -142,13 +142,36 @@ public static class SortRunner
     private static IEnumerable<SortEvent> HeapSort(int[] values)
     {
         var n = values.Length;
-        yield return SortEvent.Message(
-            values,
-            "Пирамидальная сортировка: представляем массив как пирамиду, где родитель не меньше детей.");
+        if (n == 0)
+        {
+            yield break;
+        }
+
+        // Сначала строим дерево по шагам: на каждом шаге в него добавляется
+        // ровно одна вершина. До запуска алгоритма дерева нет вовсе, поэтому
+        // первый шаг показывает только корень, второй — корень и его левого
+        // ребёнка и так далее.
+        for (var index = 0; index < n; index++)
+        {
+            if (index == 0)
+            {
+                yield return SortEvent.AddNode(
+                    values,
+                    index,
+                    $"Пирамидальная сортировка: строим дерево по шагам. Добавляем корень a[0] = {values[0]}.");
+                continue;
+            }
+
+            var parent = (index - 1) / 2;
+            yield return SortEvent.AddNode(
+                values,
+                index,
+                $"Добавляем вершину a[{index}] = {values[index]}; её родитель — a[{parent}] = {values[parent]}.");
+        }
 
         yield return SortEvent.Message(
             values,
-            "Шаг 1. Строим пирамиду снизу вверх, начиная с последнего родителя.");
+            "Дерево построено. Шаг 1. Превращаем его в max-пирамиду: просеиваем вершины снизу вверх, начиная с последнего родителя.");
 
         for (var root = n / 2 - 1; root >= 0; root--)
         {
@@ -223,8 +246,13 @@ public static class SortRunner
     }
 
     /// <summary>
-    /// Быстрая сортировка Хоара со схемой разделения Ломуто. В качестве опорного
-    /// выбран последний элемент диапазона; рекурсия заменена стеком.
+    /// Быстрая сортировка Хоара с разделением «с двух сторон». Опорный элемент
+    /// выбирается в середине диапазона и остаётся на своём месте: в начало его
+    /// никто не переносит. Левый указатель идёт вправо, правый — влево; когда
+    /// они находят пару «большой слева — маленький справа», элементы меняются
+    /// местами. После прохода указателей опорный элемент при необходимости
+    /// переносится на границу частей, чтобы сразу занять окончательную позицию.
+    /// Рекурсия заменена явным стеком.
     /// </summary>
     private static IEnumerable<SortEvent> QuickSort(int[] values)
     {
@@ -235,7 +263,7 @@ public static class SortRunner
 
         yield return SortEvent.Message(
             values,
-            "Быстрая сортировка: выбираем опорный элемент и делим массив на «меньшие» и «большие».");
+            "Быстрая сортировка: опорный элемент берём посередине и оставляем на месте. Указатели идут с двух концов навстречу друг другу.");
 
         var stack = new Stack<(int Low, int High)>();
         stack.Push((0, values.Length - 1));
@@ -254,46 +282,175 @@ public static class SortRunner
                 continue;
             }
 
-            var pivot = values[high];
+            // Опорный элемент выбираем ровно в середине диапазона и не трогаем
+            // его заранее: он остаётся там, где стоял. На уже отсортированном
+            // массиве это не даёт алгоритму уйти в худший случай O(n²).
+            var middle = low + ((high - low) / 2);
+            var pivot = values[middle];
+            var pivotIndex = middle;
             yield return SortEvent.Pivot(
                 values,
-                high,
-                $"Опорный элемент a[{high}] = {pivot}. Всё, что меньше, отправим влево, а больше — вправо.");
+                middle,
+                $"Опорный элемент — середина диапазона: a[{middle}] = {pivot}. Оставляем его на месте, а указатели пойдут с двух сторон.");
 
-            var smaller = low - 1;
-            for (var index = low; index < high; index++)
+            var left = low;
+            var right = high;
+
+            while (left <= right)
             {
-                yield return SortEvent.Compare(values, index, high);
-
-                if (values[index] <= pivot)
+                // Левый указатель двигается вправо, пока встречает элементы
+                // строго меньше опорного.
+                while (left <= right)
                 {
-                    smaller++;
-                    if (smaller != index)
+                    // Сам опорный элемент с собой не сравниваем.
+                    if (left == pivotIndex)
                     {
-                        yield return SortEvent.Swap(values, smaller, index);
+                        break;
+                    }
+
+                    yield return SortEvent.Compare(
+                        values,
+                        left,
+                        pivotIndex,
+                        $"Левый указатель: сравниваем a[{left}] = {values[left]} с опорным a[{pivotIndex}] = {pivot}.");
+
+                    if (values[left] < pivot)
+                    {
+                        left++;
+                    }
+                    else
+                    {
+                        break;
                     }
                 }
+
+                // Правый указатель двигается влево, пока встречает элементы
+                // строго больше опорного.
+                while (left <= right)
+                {
+                    if (right == pivotIndex)
+                    {
+                        break;
+                    }
+
+                    yield return SortEvent.Compare(
+                        values,
+                        right,
+                        pivotIndex,
+                        $"Правый указатель: сравниваем a[{right}] = {values[right]} с опорным a[{pivotIndex}] = {pivot}.");
+
+                    if (values[right] > pivot)
+                    {
+                        right--;
+                    }
+                    else
+                    {
+                        break;
+                    }
+                }
+
+                if (left > right)
+                {
+                    break;
+                }
+
+                if (left != right)
+                {
+                    yield return SortEvent.Swap(
+                        values,
+                        left,
+                        right,
+                        $"Слева стоит {values[left]}, а справа — {values[right]}. Меняем их местами: меньший уходит влево, больший — вправо.");
+
+                    // Если в обмене участвовал сам опорный элемент, он переехал.
+                    // Запоминаем новый индекс и сразу обновляем фиолетовую
+                    // подсветку, чтобы она показывала реальное положение.
+                    if (pivotIndex == left)
+                    {
+                        pivotIndex = right;
+                        yield return SortEvent.Pivot(
+                            values,
+                            pivotIndex,
+                            $"Опорный элемент {pivot} переместился на позицию {pivotIndex} вместе с обменом.");
+                    }
+                    else if (pivotIndex == right)
+                    {
+                        pivotIndex = left;
+                        yield return SortEvent.Pivot(
+                            values,
+                            pivotIndex,
+                            $"Опорный элемент {pivot} переместился на позицию {pivotIndex} вместе с обменом.");
+                    }
+                }
+
+                left++;
+                right--;
             }
 
-            var pivotPosition = smaller + 1;
-            if (pivotPosition != high)
+            // После остановки указателей right < left: слева от границы стоят
+            // элементы не больше опорного, справа — не меньше. Если указатели
+            // разошлись через один элемент, он равен опорному и уже стоит на
+            // своём месте — сразу отмечаем его отсортированным.
+            var gapStart = right + 1;
+            var gapEnd = left - 1;
+            for (var index = gapStart; index <= gapEnd; index++)
             {
-                yield return SortEvent.Swap(
+                yield return SortEvent.MarkSorted(
                     values,
-                    pivotPosition,
-                    high,
-                    $"Ставим опорный элемент {pivot} на его окончательное место — позицию {pivotPosition}.");
+                    index,
+                    $"Элемент a[{index}] = {values[index]} равен опорному и уже стоит на своём месте.");
             }
 
-            yield return SortEvent.MarkSorted(
-                values,
-                pivotPosition,
-                $"Опорный элемент {pivot} теперь на своём месте: слева — меньшие, справа — большие.");
+            // Сам опорный элемент после прохода указателей может оказаться не
+            // на границе, а внутри одной из частей. Чтобы его позиция всегда
+            // была окончательной, переносим его на ближайшую границу: в левую
+            // часть — на позицию right, в правую — на позицию left. Обмен идёт
+            // внутри одной части, поэтому разделение «меньше/больше» не ломается.
+            if (pivotIndex <= right)
+            {
+                if (pivotIndex != right)
+                {
+                    yield return SortEvent.Swap(
+                        values,
+                        pivotIndex,
+                        right,
+                        $"Ставим опорный элемент {pivot} на окончательную позицию {right}.");
+                }
 
-            // Сначала складываем правую часть, потом левую: так меньшая часть
-            // обрабатывается первой, но на результат это не влияет.
-            stack.Push((pivotPosition + 1, high));
-            stack.Push((low, pivotPosition - 1));
+                yield return SortEvent.MarkSorted(
+                    values,
+                    right,
+                    $"Опорный элемент {pivot} занял окончательную позицию {right}: слева — не больше, справа — не меньше.");
+
+                stack.Push((left, high));
+                stack.Push((low, right - 1));
+            }
+            else if (pivotIndex >= left)
+            {
+                if (pivotIndex != left)
+                {
+                    yield return SortEvent.Swap(
+                        values,
+                        pivotIndex,
+                        left,
+                        $"Ставим опорный элемент {pivot} на окончательную позицию {left}.");
+                }
+
+                yield return SortEvent.MarkSorted(
+                    values,
+                    left,
+                    $"Опорный элемент {pivot} занял окончательную позицию {left}: слева — не больше, справа — не меньше.");
+
+                stack.Push((left + 1, high));
+                stack.Push((low, right));
+            }
+            else
+            {
+                // Опорный элемент оказался единственным элементом между
+                // указателями и уже отмечен в цикле выше.
+                stack.Push((left, high));
+                stack.Push((low, right));
+            }
         }
     }
 }

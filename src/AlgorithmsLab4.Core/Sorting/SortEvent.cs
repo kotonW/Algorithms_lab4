@@ -17,6 +17,9 @@ public enum SortEventKind
     /// <summary>Выбран опорный элемент быстрой сортировки.</summary>
     Pivot,
 
+    /// <summary>В дерево пирамиды добавлена очередная вершина (HeapSort).</summary>
+    NodeAdded,
+
     /// <summary>Пояснение текущего этапа алгоритма.</summary>
     Message,
 }
@@ -134,6 +137,23 @@ public sealed class SortEvent
             IndexA = index,
             ValueA = values[index],
             Explanation = explanation ?? $"Опорный элемент — a[{index}] = {values[index]}.",
+        };
+    }
+
+    /// <summary>
+    /// Добавляет в дерево пирамиды очередную вершину. Используется HeapSort:
+    /// пока дерево строится, каждый шаг показывает ровно одну новую вершину.
+    /// </summary>
+    public static SortEvent AddNode(int[] values, int index, string? explanation = null)
+    {
+        ArgumentNullException.ThrowIfNull(values);
+        return new SortEvent
+        {
+            Kind = SortEventKind.NodeAdded,
+            Values = (int[])values.Clone(),
+            IndexA = index,
+            ValueA = values[index],
+            Explanation = explanation ?? $"Добавляем в дерево вершину a[{index}] = {values[index]}.",
         };
     }
 

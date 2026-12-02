@@ -333,44 +333,139 @@ public static class ExternalSorter
     }
 
     /// <summary>
-    /// Сортировка блока вставками. Именно здесь видно каждое сравнение и сдвиг,
-    /// поэтому журнал полностью отражает работу алгоритма.
+    /// Сортировка блока слиянием. В отличие от сортировки вставками, здесь
+    /// в каждый момент сравниваются только две записи — левая и правая, —
+    /// поэтому в рабочей памяти алгоритма находятся ровно два значения.
+    /// Временный буфер нужен лишь для уже слитого отрезка.
     /// </summary>
     private static IEnumerable<ExternalSortStep> SortChunk(List<CsvRecord> records, SortContext context)
     {
-        for (var index = 1; index < records.Count; index++)
+        var count = records.Count;
+        if (count < 2)
         {
-            var current = records[index];
-            var position = index - 1;
+            yield break;
+        }
 
-            while (position >= 0)
+        yield return Info(
+            context,
+            $"Блок из {count} записей сортируем слиянием.",
+            "Сортировка вставками больше не используется: на каждом шаге сравниваются ровно две записи — левая и правая.");
+
+        var buffer = new CsvRecord[count];
+
+        for (var width = 1; width < count; width *= 2)
+        {
+            yield return Info(
+                context,
+                $"Проход слияния: соседние серии по {width} записей.",
+                $"Ширина серии на этом проходе — {width}. Серии сливаются попарно.");
+
+            for (var start = 0; start < count; start += width * 2)
             {
-                var comparison = context.Comparer.Compare(records[position], current);
-                yield return ComparisonStep(context, records[position], current, comparison,
-                    new ExternalSortFrame(
-                        Preview("Блок в памяти", records, context, position + 1, position),
-                        new ExternalSortLane("Вставляемая запись", [context.Comparer.KeyOf(current)], 0)));
+                var middle = Math.Min(start + width, count);
+                var end = Math.Min(start + width * 2, count);
 
-                if (comparison <= 0)
+                // Второй серии нет: остаток уже упорядочен и переходит
+                // в следующий проход без изменений.
+                if (middle >= end)
                 {
-                    break;
+                    continue;
                 }
 
-                records[position + 1] = records[position];
-                context.Moves++;
-                yield return MoveStep(
-                    context,
-                    $"Сдвиг: {context.Comparer.Describe(records[position])} → позиция {position + 1}.",
-                    $"Сдвиг внутри блока: {context.Comparer.Describe(records[position])} → позиция {position + 1}",
-                    new ExternalSortFrame(
-                        Preview("Блок в памяти", records, context, position, position + 1),
-                        new ExternalSortLane("Вставляемая запись", [context.Comparer.KeyOf(current)], 0)));
-                position--;
-            }
+                var left = start;
+                var right = middle;
+                var target = start;
 
-            records[position + 1] = current;
-            yield return Info(context, "Вставляем запись на найденное место.", string.Empty,
-                new ExternalSortFrame(Preview("Блок в памяти", records, context, -1, position + 1)));
+                while (left < middle && right < end)
+                {
+                    var leftRecord = records[left];
+                    var rightRecord = records[right];
+                    var comparison = context.Comparer.Compare(leftRecord, rightRecord);
+
+                    yield return ComparisonStep(
+                        context,
+                        leftRecord,
+                        rightRecord,
+                        comparison,
+                        new ExternalSortFrame(
+                            Preview("Блок в памяти", records, context, -1, left, right),
+                            new ExternalSortLane(
+                                $"Левая запись · позиция {left}",
+                                [context.DescribeFull(leftRecord)],
+                                0),
+                            new ExternalSortLane(
+                                $"Правая запись · позиция {right}",
+                                [context.DescribeFull(rightRecord)],
+                                0)));
+
+                    var takeLeft = comparison <= 0;
+                    var chosen = takeLeft ? leftRecord : rightRecord;
+                    var chosenFrom = takeLeft ? left : right;
+
+                    buffer[target] = chosen;
+                    if (takeLeft)
+                    {
+                        left++;
+                    }
+                    else
+                    {
+                        right++;
+                    }
+
+                    target++;
+                    context.Moves++;
+
+                    yield return MoveStep(
+                        context,
+                        $"Переносим {context.Comparer.Describe(chosen)} в буфер на позицию {target - 1}.",
+                        $"Запись в буфер: {context.DescribeFull(chosen)} → временная позиция {target - 1} (взята из позиции {chosenFrom}).",
+                        new ExternalSortFrame(
+                            Preview("Блок в памяти", records, context, -1, chosenFrom),
+                            new ExternalSortLane(
+                                $"Буфер · записано {target - start} из {end - start}",
+                                buffer.Skip(start).Take(target - start).Select(context.Comparer.KeyOf).ToArray())));
+                }
+
+                // Остаток одной из серий дописываем без сравнений: он уже упорядочен.
+                var remainingStart = target;
+                if (left < middle)
+                {
+                    for (var index = left; index < middle; index++)
+                    {
+                        buffer[target++] = records[index];
+                    }
+                }
+                else
+                {
+                    for (var index = right; index < end; index++)
+                    {
+                        buffer[target++] = records[index];
+                    }
+                }
+
+                if (target > remainingStart)
+                {
+                    context.Moves += target - remainingStart;
+                    yield return MoveStep(
+                        context,
+                        $"Дописываем остаток серии без сравнений: {target - remainingStart} записей.",
+                        $"В буфер дописано {target - remainingStart} записей с позиции {remainingStart}.",
+                        new ExternalSortFrame(Preview("Блок в памяти", records, context, -1, remainingStart)));
+                }
+
+                // Возвращаем слитый отрезок в блок, чтобы следующий шаг видел
+                // уже готовый порядок.
+                for (var index = start; index < end; index++)
+                {
+                    records[index] = buffer[index];
+                }
+
+                yield return Info(
+                    context,
+                    $"Серии [{start}..{middle - 1}] и [{middle}..{end - 1}] слиты.",
+                    $"Отрезок {start}–{end - 1} теперь упорядочен.",
+                    new ExternalSortFrame(Preview("Блок в памяти", records, context, -1, start)));
+            }
         }
     }
 
@@ -570,7 +665,7 @@ public static class ExternalSorter
             Kind = ExternalSortStepKind.Comparison,
             Title = "Сравниваем две записи.",
             Frame = frame,
-            LogText = $"Сравнение ({direction}): {context.Comparer.Describe(left)} {relation} {context.Comparer.Describe(right)} → {decision}",
+            LogText = $"Сравнение ({direction}): {context.DescribeFull(left)} {relation} {context.DescribeFull(right)} → {decision}",
             Comparisons = context.Comparer.Comparisons,
             Moves = context.Moves,
             RunsCreated = context.RunsCreated,
@@ -665,6 +760,28 @@ public static class ExternalSorter
                 record.Fields[Options.FilterColumnIndex].Trim(),
                 Options.FilterValue.Trim(),
                 StringComparison.CurrentCultureIgnoreCase);
+        }
+
+        /// <summary>
+        /// Полное описание записи: все колонки вместе с заголовками. Нужно, чтобы
+        /// в журнале было видно не только ключевое поле, но и всё состояние
+        /// сравниваемых записей.
+        /// </summary>
+        public string DescribeFull(CsvRecord record)
+        {
+            if (record.Fields.Length == 0)
+            {
+                return "«пустая запись»";
+            }
+
+            var parts = new string[record.Fields.Length];
+            for (var index = 0; index < record.Fields.Length; index++)
+            {
+                var header = index < Headers.Length ? Headers[index] : $"Колонка {index + 1}";
+                parts[index] = $"{header} = {record.Fields[index]}";
+            }
+
+            return string.Join("; ", parts);
         }
 
         public ExternalSortResult CreateResult(string outputPath)
