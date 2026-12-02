@@ -1,0 +1,30 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:AlgorithmsLab4.App.ViewModels"
+             x:Class="AlgorithmsLab4.App.Views.SortFrameView"
+             x:DataType="vm:SortFrameViewModel">
+  <ItemsControl ItemsSource="{Binding Lanes}">
+    <ItemsControl.ItemTemplate>
+      <DataTemplate x:DataType="vm:SortLane">
+        <Grid ColumnDefinitions="210,*" ColumnSpacing="12" Margin="0,3">
+          <TextBlock Text="{Binding Title}" Classes="muted" TextWrapping="Wrap" VerticalAlignment="Center" />
+          <ItemsControl Grid.Column="1" ItemsSource="{Binding Cells}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <WrapPanel />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:SortCell">
+                <Border Classes="card" BorderThickness="2,1,1,1" BorderBrush="{Binding Accent}"
+                        Margin="0,0,5,4" Padding="7,3" ToolTip.Tip="{Binding Text}">
+                  <TextBlock Text="{Binding Label}" Classes="mono" MaxWidth="220" TextTrimming="CharacterEllipsis" />
+                </Border>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </Grid>
+      </DataTemplate>
+    </ItemsControl.ItemTemplate>
+  </ItemsControl>
+</UserControl>

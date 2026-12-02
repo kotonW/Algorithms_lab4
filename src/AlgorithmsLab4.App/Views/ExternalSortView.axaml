@@ -1,5 +1,6 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:views="using:AlgorithmsLab4.App.Views"
              xmlns:vm="using:AlgorithmsLab4.App.ViewModels"
              x:Class="AlgorithmsLab4.App.Views.ExternalSortView"
              x:DataType="vm:ExternalSortViewModel">
@@ -165,6 +166,14 @@
         </StackPanel>
       </Border>
 
+      <Border Classes="panel" Padding="16">
+        <StackPanel Spacing="6">
+          <TextBlock Classes="app-title" Text="Внешняя сортировка по шагам" />
+          <TextBlock Classes="info" Text="{Binding Explanation}" />
+          <views:SortFrameView DataContext="{Binding VisualFrame}" />
+        </StackPanel>
+      </Border>
+
       <Grid ColumnDefinitions="1.5*,1*" ColumnSpacing="16">
         <StackPanel Spacing="16">
           <Border Classes="panel" Padding="16">
@@ -215,10 +224,6 @@
         <StackPanel Grid.Column="1" Spacing="16">
           <Border Classes="panel" Padding="16">
             <StackPanel Spacing="10">
-              <TextBlock Classes="section" Text="ЧТО ПРОИСХОДИТ" />
-              <Border Classes="card" MinHeight="96">
-                <TextBlock Classes="info" Text="{Binding Explanation}" />
-              </Border>
               <TextBlock Classes="section" Text="ВЫБРАННЫЙ МЕТОД" Margin="0,4,0,0" />
               <TextBlock Classes="app-title" Text="{Binding SelectedMethod.Title}" />
               <TextBlock Classes="info" Text="{Binding MethodDescription}" />

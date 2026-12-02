@@ -35,6 +35,9 @@ public sealed partial class ExternalSortViewModel : ViewModelBase
     private string _startExplanation = string.Empty;
     private bool _finishLogged;
 
+    [ObservableProperty]
+    private SortFrameViewModel _visualFrame = SortFrameViewModel.Empty;
+
     private const string ResultPlaceholder = "Результат появится здесь после сортировки.";
 
     [ObservableProperty]
@@ -602,6 +605,7 @@ public sealed partial class ExternalSortViewModel : ViewModelBase
         _playCts?.Cancel();
         _playCts = null;
         _steps = null;
+        VisualFrame = SortFrameViewModel.Empty;
         _lastResult = null;
         _finishLogged = false;
         IsPlaying = false;
@@ -654,6 +658,7 @@ public sealed partial class ExternalSortViewModel : ViewModelBase
             RunsCreated = 0;
             MergePasses = 0;
             Explanation = _startExplanation;
+            VisualFrame = SortFrameViewModel.Empty;
             return;
         }
 
@@ -662,7 +667,12 @@ public sealed partial class ExternalSortViewModel : ViewModelBase
         Moves = step.Moves;
         RunsCreated = step.RunsCreated;
         MergePasses = step.MergePasses;
-        Explanation = step.Title;
+        Explanation = step.Kind == ExternalSortStepKind.Comparison ? step.LogText : step.Title;
+        VisualFrame = step.Frame is { } frame
+            ? new SortFrameViewModel(frame.Lanes.Select(lane => new SortLane(lane.Title,
+                lane.Keys.Select((key, index) => new SortCell(key,
+                    lane.Highlighted.Contains(index) ? BrushFor(step.Kind) : AppPalette.Muted)).ToArray())).ToArray())
+            : SortFrameViewModel.Empty;
 
         if (position == steps.Count && _lastResult is { } result)
         {

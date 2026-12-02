@@ -36,6 +36,19 @@ public sealed partial class WordLabViewModel : ViewModelBase
     private static readonly int[] DefaultBenchmarkSizes = [100, 500, 1000, 2000, 5000, 10000];
 
     private CancellationTokenSource? _benchmarkCancellation;
+    private WordSortReplay? _replay;
+
+    [ObservableProperty]
+    private int _visualAlgorithmIndex;
+
+    [ObservableProperty]
+    private int _visualStep;
+
+    [ObservableProperty]
+    private SortFrameViewModel _visualFrame = SortFrameViewModel.Empty;
+
+    [ObservableProperty]
+    private string _visualExplanation = "Нажмите «Анализировать», чтобы подготовить шаги.";
 
     [ObservableProperty]
     private string _inputText = TextCorpus.SampleText;
@@ -104,6 +117,59 @@ public sealed partial class WordLabViewModel : ViewModelBase
 
     public bool CanSaveBenchmarks => BenchmarkRows.Count > 0 && !IsBenchmarking;
 
+    private IReadOnlyList<WordSortFrame>? VisualSteps
+        => VisualAlgorithmIndex == 1 ? _replay?.Radix : _replay?.Quick;
+
+    public bool HasVisualSteps => VisualSteps is not null;
+
+    public bool CanVisualBack => HasVisualSteps && VisualStep > 0;
+
+    public bool CanVisualForward => VisualSteps is { } steps && VisualStep + 1 < steps.Count;
+
+    public string VisualProgress => VisualSteps is { } steps ? $"Шаг {VisualStep} из {steps.Count - 1}" : string.Empty;
+
+    public string VisualScope => TotalWords > WordSortReplay.WordLimit
+        ? $"Показаны первые {WordSortReplay.WordLimit} из {TotalWords} слов. Ниже приведены результаты для всего текста."
+        : "Показаны все слова из текущего анализа.";
+
+    partial void OnVisualAlgorithmIndexChanged(int value)
+    {
+        VisualStep = 0;
+        RenderVisualStep();
+    }
+
+    partial void OnVisualStepChanged(int value) => RenderVisualStep();
+
+    [RelayCommand]
+    private void VisualBack()
+    {
+        if (CanVisualBack)
+        {
+            VisualStep--;
+        }
+    }
+
+    [RelayCommand]
+    private void VisualForward()
+    {
+        if (CanVisualForward)
+        {
+            VisualStep++;
+        }
+    }
+
+    private void RenderVisualStep()
+    {
+        var frame = VisualSteps?[VisualStep];
+        VisualFrame = frame?.Visual ?? SortFrameViewModel.Empty;
+        VisualExplanation = frame?.Explanation ?? "Нажмите «Анализировать», чтобы подготовить шаги.";
+        OnPropertyChanged(nameof(HasVisualSteps));
+        OnPropertyChanged(nameof(CanVisualBack));
+        OnPropertyChanged(nameof(CanVisualForward));
+        OnPropertyChanged(nameof(VisualProgress));
+        OnPropertyChanged(nameof(VisualScope));
+    }
+
     public string QuickComparisonsText => $"сравнений: {QuickComparisons}";
 
     public string RadixOperationsText => $"операций: {RadixOperations}";
@@ -170,10 +236,18 @@ public sealed partial class WordLabViewModel : ViewModelBase
         Status = "Разбиваем текст на слова и сортируем двумя алгоритмами…";
         try
         {
-            var analysis = await Task.Run(() => WordAnalyzer.Analyze(InputText));
+            var input = InputText;
+            var (analysis, replay) = await Task.Run(() =>
+            {
+                var result = WordAnalyzer.Analyze(input);
+                return (result, result.Words.Length > 0 ? WordSortReplay.Create(result.Words) : null);
+            });
 
             TotalWords = analysis.Words.Length;
             UniqueWords = analysis.UniqueWords;
+            VisualStep = 0;
+            _replay = replay;
+            RenderVisualStep();
             QuickComparisons = analysis.QuickComparisons;
             RadixOperations = analysis.RadixOperations;
             QuickTimeText = FormatMilliseconds(analysis.QuickMilliseconds);
@@ -366,6 +440,9 @@ public sealed partial class WordLabViewModel : ViewModelBase
 
     private void ClearResults()
     {
+        VisualStep = 0;
+        _replay = null;
+        RenderVisualStep();
         SortedWordsText = string.Empty;
         Counts.Clear();
         TotalWords = 0;

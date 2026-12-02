@@ -46,6 +46,21 @@ public sealed class ExternalSortTests
             Assert.True(result.MergePasses > 0);
             Assert.Contains(steps, step => step.Kind == ExternalSortStepKind.Comparison);
             Assert.Contains(steps, step => step.Kind == ExternalSortStepKind.Move);
+            var merge = steps.First(step => step.Kind == ExternalSortStepKind.MergePass);
+            Assert.NotNull(merge.Frame);
+            Assert.Equal(method == ExternalSortMethod.MultiwayMerge ? 3 : 2, merge.Frame.Lanes[0].Keys.Length);
+
+            var mergeComparison = steps.SkipWhile(step => step != merge)
+                .First(step => step.Kind == ExternalSortStepKind.Comparison);
+            Assert.NotNull(mergeComparison.Frame);
+            Assert.Equal(2, mergeComparison.Frame.Lanes.Count(lane => lane.Highlighted.Length > 0));
+            Assert.Empty(mergeComparison.Frame.Lanes[^1].Keys);
+
+            var firstWrite = steps.SkipWhile(step => step != merge)
+                .First(step => step.Kind == ExternalSortStepKind.Move);
+            Assert.NotNull(firstWrite.Frame);
+            var source = Assert.Single(firstWrite.Frame.Lanes, lane => lane.Highlighted.Length > 0);
+            Assert.Equal(Assert.Single(source.Keys), Assert.Single(firstWrite.Frame.Lanes[^1].Keys));
 
             var table = CsvTable.Load(output);
             Assert.Equal(result.RecordCount, table.Rows.Count);

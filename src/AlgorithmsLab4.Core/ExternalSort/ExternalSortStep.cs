@@ -34,6 +34,8 @@ public sealed record ExternalSortStep
 
     public int MergePasses { get; init; }
 
+    public ExternalSortFrame? Frame { get; init; }
+
     public ExternalSortResult? Result { get; init; }
 }
 
@@ -51,3 +53,7 @@ public sealed record ExternalSortResult(
     ExternalSortMethod Method,
     string KeyColumn,
     bool Descending);
+
+public sealed record ExternalSortFrame(params ExternalSortLane[] Lanes);
+
+public sealed record ExternalSortLane(string Title, string[] Keys, params int[] Highlighted);

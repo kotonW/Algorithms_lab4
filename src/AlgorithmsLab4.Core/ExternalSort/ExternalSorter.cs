@@ -140,6 +140,9 @@ public static class ExternalSorter
                         Kind = ExternalSortStepKind.MergePass,
                         Title = $"Сливаем {group.Length} серии в один файл.",
                         LogText = $"Слияние серий: {string.Join(" + ", group.Select(Path.GetFileName))} → {Path.GetFileName(targetPath)}",
+                        Frame = new ExternalSortFrame(
+                            new ExternalSortLane("Входные серии", group.Select(path => Path.GetFileName(path)).ToArray()),
+                            new ExternalSortLane("Выходная серия", [Path.GetFileName(targetPath)])),
                         Comparisons = comparer.Comparisons,
                         Moves = context.Moves,
                         RunsCreated = context.RunsCreated,
@@ -217,7 +220,8 @@ public static class ExternalSorter
             yield return Info(
                 context,
                 $"Блок {runNumber}: прочитано {buffer.Count} записей. Сортируем блок в памяти.",
-                $"Размер блока — {context.Options.RunSize} записей.");
+                $"Размер блока — {context.Options.RunSize} записей.",
+                new ExternalSortFrame(Preview("Блок в памяти", buffer, context)));
 
             foreach (var step in SortChunk(buffer, context))
             {
@@ -233,6 +237,7 @@ public static class ExternalSorter
                 Kind = ExternalSortStepKind.RunCreated,
                 Title = $"Серия {runNumber} записана во временный файл.",
                 LogText = $"Серия {runNumber}: {buffer.Count} записей → {Path.GetFileName(runPath)}",
+                Frame = new ExternalSortFrame(Preview(Path.GetFileName(runPath), buffer, context)),
                 Comparisons = context.Comparer.Comparisons,
                 Moves = context.Moves,
                 RunsCreated = context.RunsCreated,
@@ -276,7 +281,12 @@ public static class ExternalSorter
             if (currentRun.Count > 0)
             {
                 var comparison = context.Comparer.Compare(currentRun[^1], record);
-                yield return ComparisonStep(context, currentRun[^1], record, comparison);
+                yield return ComparisonStep(context, currentRun[^1], record, comparison,
+                    new ExternalSortFrame(
+                        new ExternalSortLane($"Текущая серия · {currentRun.Count} записей",
+                            [context.Comparer.KeyOf(currentRun[^1])], 0),
+                        new ExternalSortLane(comparison <= 0 ? "Добавим в серию" : "Начнём новую серию",
+                            [context.Comparer.KeyOf(record)], 0)));
 
                 if (comparison > 0)
                 {
@@ -314,6 +324,7 @@ public static class ExternalSorter
             Kind = ExternalSortStepKind.RunCreated,
             Title = $"Найдена естественная серия {runNumber}: {records.Count} записей.",
             LogText = $"Естественная серия {runNumber}: {records.Count} записей → {Path.GetFileName(runPath)}",
+            Frame = new ExternalSortFrame(Preview(Path.GetFileName(runPath), records, context)),
             Comparisons = context.Comparer.Comparisons,
             Moves = context.Moves,
             RunsCreated = context.RunsCreated,
@@ -335,7 +346,10 @@ public static class ExternalSorter
             while (position >= 0)
             {
                 var comparison = context.Comparer.Compare(records[position], current);
-                yield return ComparisonStep(context, records[position], current, comparison);
+                yield return ComparisonStep(context, records[position], current, comparison,
+                    new ExternalSortFrame(
+                        Preview("Блок в памяти", records, context, position + 1, position),
+                        new ExternalSortLane("Вставляемая запись", [context.Comparer.KeyOf(current)], 0)));
 
                 if (comparison <= 0)
                 {
@@ -347,11 +361,16 @@ public static class ExternalSorter
                 yield return MoveStep(
                     context,
                     $"Сдвиг: {context.Comparer.Describe(records[position])} → позиция {position + 1}.",
-                    $"Сдвиг внутри блока: {context.Comparer.Describe(records[position])} → позиция {position + 1}");
+                    $"Сдвиг внутри блока: {context.Comparer.Describe(records[position])} → позиция {position + 1}",
+                    new ExternalSortFrame(
+                        Preview("Блок в памяти", records, context, position, position + 1),
+                        new ExternalSortLane("Вставляемая запись", [context.Comparer.KeyOf(current)], 0)));
                 position--;
             }
 
             records[position + 1] = current;
+            yield return Info(context, "Вставляем запись на найденное место.", string.Empty,
+                new ExternalSortFrame(Preview("Блок в памяти", records, context, -1, position + 1)));
         }
     }
 
@@ -377,6 +396,28 @@ public static class ExternalSorter
                 heads[index] = readers[index].Read() is { } row ? new CsvRecord(row) : null;
             }
 
+            const int outputPreviewSize = 8;
+            var writtenKeys = new Queue<string>(outputPreviewSize);
+            var writtenCount = 0;
+            var fileNames = runPaths.Select(path => Path.GetFileName(path)).ToArray();
+            var outputName = Path.GetFileName(targetPath);
+
+            ExternalSortFrame ShowMerge(params int[] highlighted)
+            {
+                var lanes = new ExternalSortLane[heads.Length + 1];
+                for (var index = 0; index < heads.Length; index++)
+                {
+                    lanes[index] = new ExternalSortLane(fileNames[index],
+                        [heads[index] is { } head ? context.Comparer.KeyOf(head) : "Серия исчерпана"],
+                        highlighted.Contains(index) ? [0] : []);
+                }
+
+                lanes[^1] = new ExternalSortLane(
+                    $"{outputName} · записано {writtenCount} · последние {writtenKeys.Count}",
+                    writtenKeys.ToArray());
+                return new ExternalSortFrame(lanes);
+            }
+
             while (true)
             {
                 var best = -1;
@@ -394,7 +435,7 @@ public static class ExternalSorter
                     }
 
                     var comparison = context.Comparer.Compare(candidate, heads[best]!);
-                    yield return ComparisonStep(context, candidate, heads[best]!, comparison);
+                    yield return ComparisonStep(context, candidate, heads[best]!, comparison, ShowMerge(index, best));
 
                     if (comparison < 0)
                     {
@@ -410,11 +451,18 @@ public static class ExternalSorter
                 var selected = heads[best]!;
                 writer.WriteRecord(selected.Fields);
                 context.Moves++;
+                writtenCount++;
+                if (writtenKeys.Count == outputPreviewSize)
+                {
+                    writtenKeys.Dequeue();
+                }
 
+                writtenKeys.Enqueue(context.Comparer.KeyOf(selected));
                 yield return MoveStep(
                     context,
                     $"Записываем {context.Comparer.Describe(selected)} в «{Path.GetFileName(targetPath)}».",
-                    $"Запись в файл «{Path.GetFileName(targetPath)}»: {context.Comparer.Describe(selected)}");
+                    $"Запись в файл «{Path.GetFileName(targetPath)}»: {context.Comparer.Describe(selected)}",
+                    ShowMerge(best));
 
                 heads[best] = readers[best].Read() is { } next ? new CsvRecord(next) : null;
             }
@@ -474,12 +522,26 @@ public static class ExternalSorter
         return hasValue;
     }
 
-    private static ExternalSortStep Info(SortContext context, string title, string logText)
+    private static ExternalSortLane Preview(
+        string title, IReadOnlyList<CsvRecord> records, SortContext context, int gap = -1, params int[] highlighted)
+    {
+        const int previewSize = 32;
+        var start = Math.Clamp(highlighted.FirstOrDefault() - previewSize / 2, 0,
+            Math.Max(0, records.Count - previewSize));
+        var keys = records.Skip(start).Take(previewSize)
+            .Select((record, index) => start + index == gap ? "·" : context.Comparer.KeyOf(record)).ToArray();
+        return new ExternalSortLane($"{title} · {start + 1}–{start + keys.Length} из {records.Count}",
+            keys, highlighted.Select(index => index - start).ToArray());
+    }
+
+    private static ExternalSortStep Info(
+        SortContext context, string title, string logText, ExternalSortFrame? frame = null)
         => new()
         {
             Kind = ExternalSortStepKind.Info,
             Title = title,
             LogText = logText,
+            Frame = frame,
             Comparisons = context.Comparer.Comparisons,
             Moves = context.Moves,
             RunsCreated = context.RunsCreated,
@@ -490,17 +552,24 @@ public static class ExternalSorter
         SortContext context,
         CsvRecord left,
         CsvRecord right,
-        int comparison)
+        int comparison,
+        ExternalSortFrame frame)
     {
         var raw = context.Comparer.CompareKeys(left, right);
         var relation = raw < 0 ? "<" : raw > 0 ? ">" : "=";
         var direction = context.Options.Descending ? "убывание" : "возрастание";
-        var decision = comparison <= 0 ? "левая запись идёт раньше" : "правая запись идёт раньше";
+        var decision = comparison switch
+        {
+            < 0 => "левая запись идёт раньше",
+            > 0 => "правая запись идёт раньше",
+            _ => "ключи равны",
+        };
 
         return new ExternalSortStep
         {
             Kind = ExternalSortStepKind.Comparison,
             Title = "Сравниваем две записи.",
+            Frame = frame,
             LogText = $"Сравнение ({direction}): {context.Comparer.Describe(left)} {relation} {context.Comparer.Describe(right)} → {decision}",
             Comparisons = context.Comparer.Comparisons,
             Moves = context.Moves,
@@ -509,12 +578,14 @@ public static class ExternalSorter
         };
     }
 
-    private static ExternalSortStep MoveStep(SortContext context, string title, string logText)
+    private static ExternalSortStep MoveStep(
+        SortContext context, string title, string logText, ExternalSortFrame frame)
         => new()
         {
             Kind = ExternalSortStepKind.Move,
             Title = title,
             LogText = logText,
+            Frame = frame,
             Comparisons = context.Comparer.Comparisons,
             Moves = context.Moves,
             RunsCreated = context.RunsCreated,
