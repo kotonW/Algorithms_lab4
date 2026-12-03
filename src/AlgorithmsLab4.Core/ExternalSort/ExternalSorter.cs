@@ -1,12 +1,23 @@
 namespace AlgorithmsLab4.Core.ExternalSort;
 
 /// <summary>
-/// Внешняя сортировка CSV-таблицы методом слияния. Входной файл читается
-/// потоково, промежуточные серии хранятся во временных файлах, а результат
-/// записывается в отдельный CSV-файл с тем же набором колонок.
+/// Внешняя сортировка CSV-таблицы. Все три метода — прямое, естественное и
+/// многопутевое слияние — работают только через слияние файлов: записи не
+/// сортируются в оперативной памяти. В каждый момент сравниваются ровно две
+/// записи, по одной из каждого из двух файлов; результат пишется потоком.
 /// </summary>
+/// <remarks>
+/// Прямое слияние: серии длиной 1, 2, 4, … раскладываются по двум файлам и
+/// попарно сливаются. Естественное: серии — это уже упорядоченные участки данных,
+/// их границы находятся сравнением соседних записей. Многопутевое: серии
+/// раскладываются по <c>FanIn</c> файлам, а сливаются цепочкой попарных слияний
+/// (первый файл со вторым, результат с третьим и т. д.), поэтому одновременно
+/// по-прежнему сравниваются только два файла.
+/// </remarks>
 public static class ExternalSorter
 {
+    private const int TrailSize = 8;
+
     /// <summary>
     /// Выполняет сортировку и возвращает шаги для пошаговой визуализации.
     /// Итоговая информация находится в последнем шаге (<see cref="ExternalSortStep.Result"/>).
@@ -28,11 +39,6 @@ public static class ExternalSorter
         if (string.Equals(Path.GetFullPath(inputPath), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase))
         {
             throw new ArgumentException("Итоговый файл должен отличаться от входного.", nameof(outputPath));
-        }
-
-        if (options.RunSize < 1)
-        {
-            throw new ArgumentOutOfRangeException(nameof(options), "Размер блока должен быть положительным.");
         }
 
         var delimiter = CsvTable.DetectDelimiter(inputPath);
@@ -81,20 +87,15 @@ public static class ExternalSorter
                 $"Читаем файл «{Path.GetFileName(inputPath)}»: {headers.Length} колонок, разделитель «{DescribeDelimiter(delimiter)}».",
                 $"Тип ключа: {(numeric ? "число" : "строка")}. Направление: {(options.Descending ? "по убыванию" : "по возрастанию")}.");
 
-            if (options.Method == ExternalSortMethod.NaturalMerge)
-            {
-                foreach (var step in CreateNaturalRuns(inputPath, context))
-                {
-                    yield return step;
-                }
-            }
-            else
-            {
-                foreach (var step in CreateFixedRuns(inputPath, context))
-                {
-                    yield return step;
-                }
-            }
+            var natural = options.Method == ExternalSortMethod.NaturalMerge;
+            var fanIn = options.Method == ExternalSortMethod.MultiwayMerge
+                ? Math.Clamp(options.FanIn, 2, 8)
+                : 2;
+
+            // Подготовка: потоково копируем нужные записи в рабочий файл.
+            // Здесь нет ни сравнений, ни сортировки — только фильтр.
+            var sourcePath = Path.Combine(tempDirectory, "source.csv");
+            PrepareSource(inputPath, sourcePath, context);
 
             if (context.RecordsSelected == 0)
             {
@@ -109,60 +110,59 @@ public static class ExternalSorter
                 yield break;
             }
 
-            var fanIn = options.Method == ExternalSortMethod.MultiwayMerge
-                ? Math.Clamp(options.FanIn, 2, 8)
-                : 2;
+            yield return Info(
+                context,
+                $"Рабочий файл «{Path.GetFileName(sourcePath)}» готов: {context.RecordsSelected} записей.",
+                $"{DescribeMethod(options.Method, fanIn)} Отфильтровано записей: {context.FilteredOut}. " +
+                "В оперативной памяти одновременно находятся только две сравниваемые записи.");
 
-            while (context.Runs.Count > 1)
+            var total = context.RecordsSelected;
+            long width = 1;
+            var pass = 0;
+
+            while (natural || width < total)
             {
-                context.MergePasses++;
-                var currentRuns = context.Runs.ToArray();
-                var nextRuns = new List<string>();
-                var pass = context.MergePasses;
+                pass++;
+                context.Parts.Clear();
+                context.RunsInPass = 0;
 
-                yield return Info(
-                    context,
-                    $"Проход слияния {pass}: объединяем {currentRuns.Length} серий по {fanIn} за раз.",
-                    $"Серий до прохода: {currentRuns.Length}.");
-
-                for (var start = 0; start < currentRuns.Length; start += fanIn)
+                if (natural)
                 {
-                    var group = currentRuns.Skip(start).Take(fanIn).ToArray();
-                    if (group.Length == 1)
-                    {
-                        nextRuns.Add(group[0]);
-                        continue;
-                    }
-
-                    var targetPath = Path.Combine(tempDirectory, $"merge_{pass}_{nextRuns.Count + 1:D3}.csv");
-                    yield return new ExternalSortStep
-                    {
-                        Kind = ExternalSortStepKind.MergePass,
-                        Title = $"Сливаем {group.Length} серии в один файл.",
-                        LogText = $"Слияние серий: {string.Join(" + ", group.Select(Path.GetFileName))} → {Path.GetFileName(targetPath)}",
-                        Frame = new ExternalSortFrame(
-                            new ExternalSortLane("Входные серии", group.Select(path => Path.GetFileName(path)).ToArray()),
-                            new ExternalSortLane("Выходная серия", [Path.GetFileName(targetPath)])),
-                        Comparisons = comparer.Comparisons,
-                        Moves = context.Moves,
-                        RunsCreated = context.RunsCreated,
-                        MergePasses = pass,
-                    };
-
-                    foreach (var step in MergeGroup(group, targetPath, context))
+                    foreach (var step in DistributeNatural(sourcePath, pass, context))
                     {
                         yield return step;
                     }
-
-                    nextRuns.Add(targetPath);
+                }
+                else
+                {
+                    foreach (var step in DistributeByWidth(sourcePath, pass, width, fanIn, context))
+                    {
+                        yield return step;
+                    }
                 }
 
-                context.Runs.Clear();
-                context.Runs.AddRange(nextRuns);
+                if (context.RunsInPass <= 1)
+                {
+                    yield return Info(
+                        context,
+                        "Все записи образуют одну серию — файл уже отсортирован.",
+                        "Остался один упорядоченный участок, дальнейшее слияние не нужно.");
+                    break;
+                }
+
+                context.MergePasses++;
+                var mergedPath = Path.Combine(tempDirectory, $"pass{pass}_merged.csv");
+                foreach (var step in MergeParts(pass, width, natural, mergedPath, context))
+                {
+                    yield return step;
+                }
+
+                sourcePath = mergedPath;
+                width *= fanIn;
             }
 
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outputPath)) ?? ".");
-            File.Copy(context.Runs[0], outputPath, overwrite: true);
+            File.Copy(sourcePath, outputPath, overwrite: true);
 
             var result = context.CreateResult(outputPath);
             yield return new ExternalSortStep
@@ -183,404 +183,528 @@ public static class ExternalSorter
         }
     }
 
-    private static IEnumerable<ExternalSortStep> CreateFixedRuns(string inputPath, SortContext context)
+    private static void PrepareSource(string inputPath, string sourcePath, SortContext context)
     {
         using var reader = new CsvRecordReader(inputPath, context.Delimiter);
-        var buffer = new List<CsvRecord>(context.Options.RunSize);
+        using var writer = new CsvRecordWriter(sourcePath, context.Delimiter);
+        writer.WriteHeader(context.Headers);
 
-        while (true)
+        while (reader.Read() is { } row)
         {
-            buffer.Clear();
-            while (buffer.Count < context.Options.RunSize)
+            var record = new CsvRecord(row);
+            if (!context.MatchesFilter(record))
             {
-                var row = reader.Read();
-                if (row == null)
+                context.FilteredOut++;
+                continue;
+            }
+
+            context.RecordsSelected++;
+            context.Moves++;
+            writer.WriteRecord(row);
+        }
+    }
+
+    /// <summary>
+    /// Прямое и многопутевое слияние, фаза распределения: серии фиксированной
+    /// ширины по очереди раскладываются по <paramref name="fanIn"/> файлам.
+    /// Сравнений здесь нет — записи просто переписываются.
+    /// </summary>
+    private static IEnumerable<ExternalSortStep> DistributeByWidth(
+        string sourcePath,
+        int pass,
+        long width,
+        int fanIn,
+        SortContext context)
+    {
+        var paths = new string[fanIn];
+        var trails = new OutputTrail[fanIn];
+        for (var index = 0; index < fanIn; index++)
+        {
+            paths[index] = Path.Combine(context.TempDirectory, $"pass{pass}_{(char)('B' + index)}.csv");
+            trails[index] = new OutputTrail();
+            context.Parts.Add(paths[index]);
+        }
+
+        yield return Info(
+            context,
+            $"Проход {pass}: раскладываем серии по {width} зап. в файлы {string.Join(", ", paths.Select(Path.GetFileName))}.",
+            $"Проход {pass}, распределение. Серии по {width} записей по очереди переписываются из «{Path.GetFileName(sourcePath)}» " +
+            $"в {fanIn} файла(ов). Сравнений нет.");
+
+        using var reader = new CsvRecordReader(sourcePath, context.Delimiter);
+        var writers = new CsvRecordWriter?[fanIn];
+        try
+        {
+            for (var index = 0; index < fanIn; index++)
+            {
+                writers[index] = new CsvRecordWriter(paths[index], context.Delimiter);
+                writers[index]!.WriteHeader(context.Headers);
+            }
+
+            var runIndex = 0;
+            var finished = false;
+            while (!finished)
+            {
+                var target = runIndex % fanIn;
+                long copied = 0;
+
+                while (copied < width)
+                {
+                    var row = reader.Read();
+                    if (row == null)
+                    {
+                        finished = true;
+                        break;
+                    }
+
+                    writers[target]!.WriteRecord(row);
+                    trails[target].Add(context.Comparer.KeyOf(new CsvRecord(row)));
+                    context.Moves++;
+                    copied++;
+                }
+
+                if (copied == 0)
                 {
                     break;
                 }
 
-                var record = new CsvRecord(row);
-                if (!context.MatchesFilter(record))
+                runIndex++;
+                context.RunsInPass = runIndex;
+                if (pass == 1)
                 {
-                    context.FilteredOut++;
-                    continue;
+                    context.RunsCreated = runIndex;
                 }
 
-                context.RecordsSelected++;
-                buffer.Add(record);
+                yield return new ExternalSortStep
+                {
+                    Kind = ExternalSortStepKind.RunCreated,
+                    Title = $"Серия {runIndex} ({copied} зап.) записана в «{Path.GetFileName(paths[target])}».",
+                    LogText = $"Серия {runIndex}: {copied} записей → {Path.GetFileName(paths[target])}",
+                    Frame = DistributionFrame(paths, trails, target),
+                    Comparisons = context.Comparer.Comparisons,
+                    Moves = context.Moves,
+                    RunsCreated = context.RunsCreated,
+                    MergePasses = context.MergePasses,
+                };
             }
-
-            if (buffer.Count == 0)
+        }
+        finally
+        {
+            foreach (var writer in writers)
             {
-                break;
-            }
-
-            context.RunsCreated++;
-            var runNumber = context.RunsCreated;
-            yield return Info(
-                context,
-                $"Блок {runNumber}: прочитано {buffer.Count} записей. Сортируем блок в памяти.",
-                $"Размер блока — {context.Options.RunSize} записей.",
-                new ExternalSortFrame(Preview("Блок в памяти", buffer, context)));
-
-            foreach (var step in SortChunk(buffer, context))
-            {
-                yield return step;
-            }
-
-            var runPath = Path.Combine(context.TempDirectory, $"run_{runNumber:D3}.csv");
-            WriteRun(runPath, buffer, context);
-            context.Runs.Add(runPath);
-
-            yield return new ExternalSortStep
-            {
-                Kind = ExternalSortStepKind.RunCreated,
-                Title = $"Серия {runNumber} записана во временный файл.",
-                LogText = $"Серия {runNumber}: {buffer.Count} записей → {Path.GetFileName(runPath)}",
-                Frame = new ExternalSortFrame(Preview(Path.GetFileName(runPath), buffer, context)),
-                Comparisons = context.Comparer.Comparisons,
-                Moves = context.Moves,
-                RunsCreated = context.RunsCreated,
-                MergePasses = context.MergePasses,
-            };
-
-            if (buffer.Count < context.Options.RunSize)
-            {
-                break;
+                writer?.Dispose();
             }
         }
     }
 
-    private static IEnumerable<ExternalSortStep> CreateNaturalRuns(string inputPath, SortContext context)
+    /// <summary>
+    /// Естественное слияние, фаза распределения: границы серий находятся
+    /// сравнением соседних записей входного файла. В памяти — только предыдущая
+    /// и текущая запись; серии по очереди уходят в два файла.
+    /// </summary>
+    private static IEnumerable<ExternalSortStep> DistributeNatural(
+        string sourcePath,
+        int pass,
+        SortContext context)
     {
-        using var reader = new CsvRecordReader(inputPath, context.Delimiter);
-        var currentRun = new List<CsvRecord>();
+        string[] paths =
+        [
+            Path.Combine(context.TempDirectory, $"pass{pass}_B.csv"),
+            Path.Combine(context.TempDirectory, $"pass{pass}_C.csv"),
+        ];
+        OutputTrail[] trails = [new OutputTrail(), new OutputTrail()];
+        context.Parts.AddRange(paths);
+        var sourceName = Path.GetFileName(sourcePath);
 
-        while (true)
+        yield return Info(
+            context,
+            $"Проход {pass}: ищем естественные серии в «{sourceName}».",
+            $"Проход {pass}, распределение. Соседние записи сравниваются; пока порядок не нарушен, серия растёт, " +
+            "затем начинается новая серия в другом файле (B/C по очереди).");
+
+        using var reader = new CsvRecordReader(sourcePath, context.Delimiter);
+        var writers = new CsvRecordWriter?[2];
+        try
         {
-            CsvRecord? record = null;
+            for (var index = 0; index < 2; index++)
+            {
+                writers[index] = new CsvRecordWriter(paths[index], context.Delimiter);
+                writers[index]!.WriteHeader(context.Headers);
+            }
+
+            CsvRecord? previous = null;
+            var target = 0;
+            long runLength = 0;
+            var runs = 0;
+
             while (reader.Read() is { } row)
             {
-                var candidate = new CsvRecord(row);
-                if (!context.MatchesFilter(candidate))
+                var record = new CsvRecord(row);
+
+                if (previous != null)
                 {
-                    context.FilteredOut++;
-                    continue;
-                }
+                    var comparison = context.Comparer.Compare(previous, record);
+                    yield return BoundaryStep(
+                        context,
+                        sourceName,
+                        previous,
+                        record,
+                        comparison,
+                        new ExternalSortFrame(
+                            new ExternalSortLane(
+                                $"Предыдущая запись · «{sourceName}»",
+                                [context.Comparer.KeyOf(previous)],
+                                0),
+                            new ExternalSortLane(
+                                comparison <= 0 ? "Следующая запись · остаётся в серии" : "Следующая запись · начнёт новую серию",
+                                [context.Comparer.KeyOf(record)],
+                                0)));
 
-                context.RecordsSelected++;
-                record = candidate;
-                break;
-            }
-
-            if (record == null)
-            {
-                break;
-            }
-
-            if (currentRun.Count > 0)
-            {
-                var comparison = context.Comparer.Compare(currentRun[^1], record);
-                yield return ComparisonStep(context, currentRun[^1], record, comparison,
-                    new ExternalSortFrame(
-                        new ExternalSortLane($"Текущая серия · {currentRun.Count} записей",
-                            [context.Comparer.KeyOf(currentRun[^1])], 0),
-                        new ExternalSortLane(comparison <= 0 ? "Добавим в серию" : "Начнём новую серию",
-                            [context.Comparer.KeyOf(record)], 0)));
-
-                if (comparison > 0)
-                {
-                    foreach (var step in FlushNaturalRun(currentRun, context))
+                    if (comparison > 0)
                     {
-                        yield return step;
+                        yield return NaturalRunClosed(context, paths, trails, target, runs, runLength);
+                        target = 1 - target;
+                        runLength = 0;
                     }
-
-                    currentRun.Clear();
                 }
+
+                if (runLength == 0)
+                {
+                    runs++;
+                    context.RunsInPass = runs;
+                    if (pass == 1)
+                    {
+                        context.RunsCreated = runs;
+                    }
+                }
+
+                writers[target]!.WriteRecord(row);
+                trails[target].Add(context.Comparer.KeyOf(record));
+                context.Moves++;
+                runLength++;
+                previous = record;
             }
 
-            currentRun.Add(record);
-        }
-
-        if (currentRun.Count > 0)
-        {
-            foreach (var step in FlushNaturalRun(currentRun, context))
+            if (runLength > 0)
             {
-                yield return step;
+                yield return NaturalRunClosed(context, paths, trails, target, runs, runLength);
+            }
+        }
+        finally
+        {
+            foreach (var writer in writers)
+            {
+                writer?.Dispose();
             }
         }
     }
 
-    private static IEnumerable<ExternalSortStep> FlushNaturalRun(List<CsvRecord> records, SortContext context)
-    {
-        context.RunsCreated++;
-        var runNumber = context.RunsCreated;
-        var runPath = Path.Combine(context.TempDirectory, $"natural_{runNumber:D3}.csv");
-        WriteRun(runPath, records, context);
-        context.Runs.Add(runPath);
-
-        yield return new ExternalSortStep
+    private static ExternalSortStep NaturalRunClosed(
+        SortContext context,
+        string[] paths,
+        OutputTrail[] trails,
+        int target,
+        int runNumber,
+        long runLength)
+        => new()
         {
             Kind = ExternalSortStepKind.RunCreated,
-            Title = $"Найдена естественная серия {runNumber}: {records.Count} записей.",
-            LogText = $"Естественная серия {runNumber}: {records.Count} записей → {Path.GetFileName(runPath)}",
-            Frame = new ExternalSortFrame(Preview(Path.GetFileName(runPath), records, context)),
+            Title = $"Естественная серия {runNumber}: {runLength} зап. → «{Path.GetFileName(paths[target])}».",
+            LogText = $"Естественная серия {runNumber}: {runLength} записей → {Path.GetFileName(paths[target])}",
+            Frame = DistributionFrame(paths, trails, target),
             Comparisons = context.Comparer.Comparisons,
             Moves = context.Moves,
             RunsCreated = context.RunsCreated,
             MergePasses = context.MergePasses,
         };
+
+    private static ExternalSortFrame DistributionFrame(string[] paths, OutputTrail[] trails, int target)
+    {
+        var lanes = new ExternalSortLane[paths.Length];
+        for (var index = 0; index < paths.Length; index++)
+        {
+            var keys = trails[index].Keys;
+            lanes[index] = new ExternalSortLane(
+                $"{Path.GetFileName(paths[index])} · записано {trails[index].Count} · последние {keys.Length}",
+                keys,
+                index == target && keys.Length > 0 ? [keys.Length - 1] : []);
+        }
+
+        return new ExternalSortFrame(lanes);
     }
 
     /// <summary>
-    /// Сортировка блока слиянием. В отличие от сортировки вставками, здесь
-    /// в каждый момент сравниваются только две записи — левая и правая, —
-    /// поэтому в рабочей памяти алгоритма находятся ровно два значения.
-    /// Временный буфер нужен лишь для уже слитого отрезка.
+    /// Фаза слияния. Из каждого файла берётся очередная серия; серии сливаются
+    /// попарно. Для двух файлов это одно слияние, для большего числа — цепочка:
+    /// (1-й + 2-й) → временный файл, (временный + 3-й) → … → итоговый файл прохода.
     /// </summary>
-    private static IEnumerable<ExternalSortStep> SortChunk(List<CsvRecord> records, SortContext context)
+    private static IEnumerable<ExternalSortStep> MergeParts(
+        int pass,
+        long width,
+        bool natural,
+        string mergedPath,
+        SortContext context)
     {
-        var count = records.Count;
-        if (count < 2)
+        var cursors = new List<RunCursor>();
+        CsvRecordWriter? writer = null;
+        try
         {
-            yield break;
-        }
+            foreach (var part in context.Parts)
+            {
+                cursors.Add(new RunCursor(part, context.Delimiter, context.Comparer.KeyOf, detectBoundaries: natural, isTemporary: false));
+            }
 
-        yield return Info(
-            context,
-            $"Блок из {count} записей сортируем слиянием.",
-            "Сортировка вставками больше не используется: на каждом шаге сравниваются ровно две записи — левая и правая.");
+            writer = new CsvRecordWriter(mergedPath, context.Delimiter);
+            writer.WriteHeader(context.Headers);
 
-        var buffer = new CsvRecord[count];
+            var trail = new OutputTrail();
+            var outputName = Path.GetFileName(mergedPath);
 
-        for (var width = 1; width < count; width *= 2)
-        {
             yield return Info(
                 context,
-                $"Проход слияния: соседние серии по {width} записей.",
-                $"Ширина серии на этом проходе — {width}. Серии сливаются попарно.");
+                $"Проход слияния {context.MergePasses}: сливаем серии из {cursors.Count} файлов в «{outputName}».",
+                natural
+                    ? $"Проход слияния {context.MergePasses}: из B и C берётся по одной естественной серии, конец серии определяется сравнением со следующей записью."
+                    : $"Проход слияния {context.MergePasses}: из каждого файла берётся серия по {width} записей; сравниваются только две записи за раз.");
 
-            for (var start = 0; start < count; start += width * 2)
+            var group = 0;
+            while (cursors.Any(cursor => cursor.Head != null))
             {
-                var middle = Math.Min(start + width, count);
-                var end = Math.Min(start + width * 2, count);
-
-                // Второй серии нет: остаток уже упорядочен и переходит
-                // в следующий проход без изменений.
-                if (middle >= end)
+                group++;
+                foreach (var cursor in cursors)
                 {
+                    cursor.StartRun(natural ? long.MaxValue : width);
+                }
+
+                var active = cursors.Where(cursor => cursor.HasRecord).ToList();
+                if (active.Count == 1)
+                {
+                    foreach (var step in CopyRun(active[0], writer, trail, outputName, "Парной серии нет — переписываем без сравнений", context))
+                    {
+                        yield return step;
+                    }
+
                     continue;
                 }
 
-                var left = start;
-                var right = middle;
-                var target = start;
-
-                while (left < middle && right < end)
+                var accumulator = active[0];
+                for (var index = 1; index < active.Count; index++)
                 {
-                    var leftRecord = records[left];
-                    var rightRecord = records[right];
-                    var comparison = context.Comparer.Compare(leftRecord, rightRecord);
-
-                    yield return ComparisonStep(
-                        context,
-                        leftRecord,
-                        rightRecord,
-                        comparison,
-                        new ExternalSortFrame(
-                            Preview("Блок в памяти", records, context, -1, left, right),
-                            new ExternalSortLane(
-                                $"Левая запись · позиция {left}",
-                                [context.DescribeFull(leftRecord)],
-                                0),
-                            new ExternalSortLane(
-                                $"Правая запись · позиция {right}",
-                                [context.DescribeFull(rightRecord)],
-                                0)));
-
-                    var takeLeft = comparison <= 0;
-                    var chosen = takeLeft ? leftRecord : rightRecord;
-                    var chosenFrom = takeLeft ? left : right;
-
-                    buffer[target] = chosen;
-                    if (takeLeft)
+                    var right = active[index];
+                    if (index == active.Count - 1)
                     {
-                        left++;
+                        foreach (var step in MergeTwo(accumulator, right, writer, trail, outputName, context))
+                        {
+                            yield return step;
+                        }
                     }
                     else
                     {
-                        right++;
-                    }
+                        var chainPath = Path.Combine(context.TempDirectory, $"pass{pass}_g{group:D3}_chain{index}.csv");
+                        var chainTrail = new OutputTrail();
+                        using (var chainWriter = new CsvRecordWriter(chainPath, context.Delimiter))
+                        {
+                            chainWriter.WriteHeader(context.Headers);
+                            foreach (var step in MergeTwo(accumulator, right, chainWriter, chainTrail, Path.GetFileName(chainPath), context))
+                            {
+                                yield return step;
+                            }
+                        }
 
-                    target++;
-                    context.Moves++;
+                        if (accumulator.IsTemporary)
+                        {
+                            accumulator.Dispose();
+                        }
 
-                    yield return MoveStep(
-                        context,
-                        $"Переносим {context.Comparer.Describe(chosen)} в буфер на позицию {target - 1}.",
-                        $"Запись в буфер: {context.DescribeFull(chosen)} → временная позиция {target - 1} (взята из позиции {chosenFrom}).",
-                        new ExternalSortFrame(
-                            Preview("Блок в памяти", records, context, -1, chosenFrom),
-                            new ExternalSortLane(
-                                $"Буфер · записано {target - start} из {end - start}",
-                                buffer.Skip(start).Take(target - start).Select(context.Comparer.KeyOf).ToArray())));
-                }
-
-                // Остаток одной из серий дописываем без сравнений: он уже упорядочен.
-                var remainingStart = target;
-                if (left < middle)
-                {
-                    for (var index = left; index < middle; index++)
-                    {
-                        buffer[target++] = records[index];
-                    }
-                }
-                else
-                {
-                    for (var index = right; index < end; index++)
-                    {
-                        buffer[target++] = records[index];
+                        accumulator = new RunCursor(chainPath, context.Delimiter, context.Comparer.KeyOf, detectBoundaries: false, isTemporary: true);
+                        accumulator.StartRun(long.MaxValue);
                     }
                 }
 
-                if (target > remainingStart)
+                if (accumulator.IsTemporary)
                 {
-                    context.Moves += target - remainingStart;
-                    yield return MoveStep(
-                        context,
-                        $"Дописываем остаток серии без сравнений: {target - remainingStart} записей.",
-                        $"В буфер дописано {target - remainingStart} записей с позиции {remainingStart}.",
-                        new ExternalSortFrame(Preview("Блок в памяти", records, context, -1, remainingStart)));
+                    accumulator.Dispose();
                 }
-
-                // Возвращаем слитый отрезок в блок, чтобы следующий шаг видел
-                // уже готовый порядок.
-                for (var index = start; index < end; index++)
-                {
-                    records[index] = buffer[index];
-                }
-
-                yield return Info(
-                    context,
-                    $"Серии [{start}..{middle - 1}] и [{middle}..{end - 1}] слиты.",
-                    $"Отрезок {start}–{end - 1} теперь упорядочен.",
-                    new ExternalSortFrame(Preview("Блок в памяти", records, context, -1, start)));
-            }
-        }
-    }
-
-    private static IEnumerable<ExternalSortStep> MergeGroup(
-        IReadOnlyList<string> runPaths,
-        string targetPath,
-        SortContext context)
-    {
-        var readers = new List<CsvRecordReader>();
-        try
-        {
-            foreach (var runPath in runPaths)
-            {
-                readers.Add(new CsvRecordReader(runPath, context.Delimiter));
-            }
-
-            using var writer = new CsvRecordWriter(targetPath, context.Delimiter);
-            writer.WriteHeader(context.Headers);
-
-            var heads = new CsvRecord?[readers.Count];
-            for (var index = 0; index < readers.Count; index++)
-            {
-                heads[index] = readers[index].Read() is { } row ? new CsvRecord(row) : null;
-            }
-
-            const int outputPreviewSize = 8;
-            var writtenKeys = new Queue<string>(outputPreviewSize);
-            var writtenCount = 0;
-            var fileNames = runPaths.Select(path => Path.GetFileName(path)).ToArray();
-            var outputName = Path.GetFileName(targetPath);
-
-            ExternalSortFrame ShowMerge(params int[] highlighted)
-            {
-                var lanes = new ExternalSortLane[heads.Length + 1];
-                for (var index = 0; index < heads.Length; index++)
-                {
-                    lanes[index] = new ExternalSortLane(fileNames[index],
-                        [heads[index] is { } head ? context.Comparer.KeyOf(head) : "Серия исчерпана"],
-                        highlighted.Contains(index) ? [0] : []);
-                }
-
-                lanes[^1] = new ExternalSortLane(
-                    $"{outputName} · записано {writtenCount} · последние {writtenKeys.Count}",
-                    writtenKeys.ToArray());
-                return new ExternalSortFrame(lanes);
-            }
-
-            while (true)
-            {
-                var best = -1;
-                for (var index = 0; index < heads.Length; index++)
-                {
-                    if (heads[index] is not { } candidate)
-                    {
-                        continue;
-                    }
-
-                    if (best < 0)
-                    {
-                        best = index;
-                        continue;
-                    }
-
-                    var comparison = context.Comparer.Compare(candidate, heads[best]!);
-                    yield return ComparisonStep(context, candidate, heads[best]!, comparison, ShowMerge(index, best));
-
-                    if (comparison < 0)
-                    {
-                        best = index;
-                    }
-                }
-
-                if (best < 0)
-                {
-                    break;
-                }
-
-                var selected = heads[best]!;
-                writer.WriteRecord(selected.Fields);
-                context.Moves++;
-                writtenCount++;
-                if (writtenKeys.Count == outputPreviewSize)
-                {
-                    writtenKeys.Dequeue();
-                }
-
-                writtenKeys.Enqueue(context.Comparer.KeyOf(selected));
-                yield return MoveStep(
-                    context,
-                    $"Записываем {context.Comparer.Describe(selected)} в «{Path.GetFileName(targetPath)}».",
-                    $"Запись в файл «{Path.GetFileName(targetPath)}»: {context.Comparer.Describe(selected)}",
-                    ShowMerge(best));
-
-                heads[best] = readers[best].Read() is { } next ? new CsvRecord(next) : null;
             }
         }
         finally
         {
-            foreach (var reader in readers)
+            writer?.Dispose();
+            foreach (var cursor in cursors)
             {
-                reader.Dispose();
+                cursor.Dispose();
             }
         }
     }
 
-    private static void WriteRun(string path, IReadOnlyList<CsvRecord> records, SortContext context)
+    /// <summary>
+    /// Слияние двух серий. В памяти находятся ровно две записи — головы двух
+    /// файлов. Каждое сравнение и каждая запись в результат — отдельный шаг.
+    /// </summary>
+    private static IEnumerable<ExternalSortStep> MergeTwo(
+        RunCursor left,
+        RunCursor right,
+        CsvRecordWriter writer,
+        OutputTrail trail,
+        string outputName,
+        SortContext context)
     {
-        using var writer = new CsvRecordWriter(path, context.Delimiter);
-        writer.WriteHeader(context.Headers);
-        foreach (var record in records)
+        yield return new ExternalSortStep
         {
-            writer.WriteRecord(record.Fields);
+            Kind = ExternalSortStepKind.MergePass,
+            Title = $"Сливаем «{left.Name}» и «{right.Name}» → «{outputName}».",
+            LogText = $"Слияние серий: {left.Name} + {right.Name} → {outputName}",
+            Frame = MergeFrame(left, right, trail, outputName, false, false, false),
+            Comparisons = context.Comparer.Comparisons,
+            Moves = context.Moves,
+            RunsCreated = context.RunsCreated,
+            MergePasses = context.MergePasses,
+        };
+
+        while (left.HasRecord && right.HasRecord)
+        {
+            var leftRecord = left.Head!;
+            var rightRecord = right.Head!;
+            var comparison = context.Comparer.Compare(leftRecord, rightRecord);
+
+            yield return ComparisonStep(
+                context,
+                leftRecord,
+                rightRecord,
+                comparison,
+                left.Name,
+                right.Name,
+                MergeFrame(left, right, trail, outputName, true, true, false));
+
+            var takeLeft = comparison <= 0;
+            var source = takeLeft ? left : right;
+            var chosen = takeLeft ? leftRecord : rightRecord;
+
+            writer.WriteRecord(chosen.Fields);
+            context.Moves++;
+            trail.Add(context.Comparer.KeyOf(chosen));
+
+            yield return MoveStep(
+                context,
+                $"Записываем {context.Comparer.Describe(chosen)} в «{outputName}».",
+                $"Запись из «{source.Name}» в «{outputName}»: {context.Comparer.Describe(chosen)}",
+                MergeFrame(left, right, trail, outputName, takeLeft, !takeLeft, true));
+
+            source.Advance();
+            foreach (var step in CheckBoundary(source, chosen, context))
+            {
+                yield return step;
+            }
         }
 
-        context.Moves += records.Count;
+        // Одна из серий закончилась: остаток другой уже упорядочен.
+        foreach (var cursor in new[] { left, right })
+        {
+            if (!cursor.HasRecord)
+            {
+                continue;
+            }
+
+            foreach (var step in CopyRun(cursor, writer, trail, outputName, "Дописываем остаток серии без сравнений", context))
+            {
+                yield return step;
+            }
+        }
+    }
+
+    /// <summary>Переписывает остаток серии из одного файла без сравнений между файлами.</summary>
+    private static IEnumerable<ExternalSortStep> CopyRun(
+        RunCursor cursor,
+        CsvRecordWriter writer,
+        OutputTrail trail,
+        string outputName,
+        string reason,
+        SortContext context)
+    {
+        long count = 0;
+        while (cursor.HasRecord)
+        {
+            var record = cursor.Head!;
+            writer.WriteRecord(record.Fields);
+            context.Moves++;
+            trail.Add(context.Comparer.KeyOf(record));
+            count++;
+
+            cursor.Advance();
+            foreach (var step in CheckBoundary(cursor, record, context))
+            {
+                yield return step;
+            }
+        }
+
+        if (count > 0)
+        {
+            yield return MoveStep(
+                context,
+                $"{reason}: {count} зап. из «{cursor.Name}».",
+                $"{reason}: {count} записей из «{cursor.Name}» → «{outputName}»",
+                new ExternalSortFrame(
+                    new ExternalSortLane(
+                        $"{outputName} · записано {trail.Count} · последние {trail.Keys.Length}",
+                        trail.Keys,
+                        trail.Keys.Length > 0 ? [trail.Keys.Length - 1] : [])));
+        }
+    }
+
+    /// <summary>
+    /// Для естественного слияния: после чтения следующей записи файла сравниваем её
+    /// с только что записанной, чтобы понять, закончилась ли серия.
+    /// </summary>
+    private static IEnumerable<ExternalSortStep> CheckBoundary(RunCursor cursor, CsvRecord taken, SortContext context)
+    {
+        if (!cursor.DetectsBoundaries || cursor.Head is not { } next)
+        {
+            yield break;
+        }
+
+        var comparison = context.Comparer.Compare(taken, next);
+        yield return BoundaryStep(
+            context,
+            cursor.Name,
+            taken,
+            next,
+            comparison,
+            new ExternalSortFrame(
+                new ExternalSortLane($"Только что записана · «{cursor.Name}»", [context.Comparer.KeyOf(taken)], 0),
+                new ExternalSortLane(
+                    comparison <= 0 ? "Следующая в файле · серия продолжается" : "Следующая в файле · серия закончилась",
+                    [context.Comparer.KeyOf(next)],
+                    0)));
+
+        if (comparison > 0)
+        {
+            cursor.RunEnded = true;
+        }
+    }
+
+    private static ExternalSortFrame MergeFrame(
+        RunCursor left,
+        RunCursor right,
+        OutputTrail trail,
+        string outputName,
+        bool highlightLeft,
+        bool highlightRight,
+        bool highlightOutput)
+    {
+        var keys = trail.Keys;
+        return new ExternalSortFrame(
+            HeadLane(left, highlightLeft),
+            HeadLane(right, highlightRight),
+            new ExternalSortLane(
+                $"{outputName} · записано {trail.Count} · последние {keys.Length}",
+                keys,
+                highlightOutput && keys.Length > 0 ? [keys.Length - 1] : []));
+
+        ExternalSortLane HeadLane(RunCursor cursor, bool highlight)
+            => new(
+                $"{cursor.Name} · в памяти 1 запись",
+                [cursor.HasRecord ? cursor.KeyText : "серия исчерпана"],
+                highlight && cursor.HasRecord ? [0] : []);
     }
 
     private static void WriteEmptyOutput(string outputPath, IReadOnlyList<string> headers, char delimiter)
@@ -617,17 +741,16 @@ public static class ExternalSorter
         return hasValue;
     }
 
-    private static ExternalSortLane Preview(
-        string title, IReadOnlyList<CsvRecord> records, SortContext context, int gap = -1, params int[] highlighted)
-    {
-        const int previewSize = 32;
-        var start = Math.Clamp(highlighted.FirstOrDefault() - previewSize / 2, 0,
-            Math.Max(0, records.Count - previewSize));
-        var keys = records.Skip(start).Take(previewSize)
-            .Select((record, index) => start + index == gap ? "·" : context.Comparer.KeyOf(record)).ToArray();
-        return new ExternalSortLane($"{title} · {start + 1}–{start + keys.Length} из {records.Count}",
-            keys, highlighted.Select(index => index - start).ToArray());
-    }
+    private static string DescribeMethod(ExternalSortMethod method, int fanIn)
+        => method switch
+        {
+            ExternalSortMethod.NaturalMerge =>
+                "Естественное слияние: серии — уже упорядоченные участки файла, сливаются попарно из двух файлов.",
+            ExternalSortMethod.MultiwayMerge =>
+                $"Многопутевое слияние: серии раскладываются по {fanIn} файлам и сливаются цепочкой попарных слияний.",
+            _ =>
+                "Прямое слияние: серии длиной 1, 2, 4, … раскладываются по двум файлам и попарно сливаются.",
+        };
 
     private static ExternalSortStep Info(
         SortContext context, string title, string logText, ExternalSortFrame? frame = null)
@@ -643,11 +766,14 @@ public static class ExternalSorter
             MergePasses = context.MergePasses,
         };
 
+    /// <summary>Сравнение двух записей из двух файлов при слиянии.</summary>
     private static ExternalSortStep ComparisonStep(
         SortContext context,
         CsvRecord left,
         CsvRecord right,
         int comparison,
+        string leftName,
+        string rightName,
         ExternalSortFrame frame)
     {
         var raw = context.Comparer.CompareKeys(left, right);
@@ -655,17 +781,46 @@ public static class ExternalSorter
         var direction = context.Options.Descending ? "убывание" : "возрастание";
         var decision = comparison switch
         {
-            < 0 => "левая запись идёт раньше",
-            > 0 => "правая запись идёт раньше",
-            _ => "ключи равны",
+            < 0 => $"первой идёт запись из «{leftName}»",
+            > 0 => $"первой идёт запись из «{rightName}»",
+            _ => $"ключи равны — берём запись из «{leftName}» (порядок сохраняется)",
         };
 
         return new ExternalSortStep
         {
             Kind = ExternalSortStepKind.Comparison,
-            Title = "Сравниваем две записи.",
+            Title = $"Сравниваем головы файлов «{leftName}» и «{rightName}».",
             Frame = frame,
-            LogText = $"Сравнение ({direction}): {context.DescribeFull(left)} {relation} {context.DescribeFull(right)} → {decision}",
+            LogText = $"Сравнение ({direction}): «{leftName}»: {context.DescribeFull(left)} {relation} «{rightName}»: {context.DescribeFull(right)} → {decision}",
+            Comparisons = context.Comparer.Comparisons,
+            Moves = context.Moves,
+            RunsCreated = context.RunsCreated,
+            MergePasses = context.MergePasses,
+        };
+    }
+
+    /// <summary>Сравнение соседних записей одного файла: продолжается серия или началась новая.</summary>
+    private static ExternalSortStep BoundaryStep(
+        SortContext context,
+        string fileName,
+        CsvRecord previous,
+        CsvRecord next,
+        int comparison,
+        ExternalSortFrame frame)
+    {
+        var raw = context.Comparer.CompareKeys(previous, next);
+        var relation = raw < 0 ? "<" : raw > 0 ? ">" : "=";
+        var continues = comparison <= 0;
+
+        return new ExternalSortStep
+        {
+            Kind = ExternalSortStepKind.Comparison,
+            Title = continues
+                ? $"Серия в «{fileName}» продолжается."
+                : $"Серия в «{fileName}» закончилась.",
+            Frame = frame,
+            LogText = $"Проверка границы серии в «{fileName}»: {context.DescribeFull(previous)} {relation} {context.DescribeFull(next)} → "
+                + (continues ? "порядок не нарушен, серия продолжается" : "порядок нарушен, дальше начинается новая серия"),
             Comparisons = context.Comparer.Comparisons,
             Moves = context.Moves,
             RunsCreated = context.RunsCreated,
@@ -715,6 +870,82 @@ public static class ExternalSorter
         }
     }
 
+    /// <summary>Последние записанные в файл ключи — для показа «хвоста» файла в кадре.</summary>
+    private sealed class OutputTrail
+    {
+        private readonly Queue<string> _keys = new(TrailSize);
+
+        public int Count { get; private set; }
+
+        public string[] Keys => _keys.ToArray();
+
+        public void Add(string key)
+        {
+            if (_keys.Count == TrailSize)
+            {
+                _keys.Dequeue();
+            }
+
+            _keys.Enqueue(key);
+            Count++;
+        }
+    }
+
+    /// <summary>
+    /// Потоковый «курсор» по файлу серий. Хранит ровно одну запись — голову файла.
+    /// Серия ограничена шириной (прямое/многопутевое слияние) либо концом
+    /// естественной серии (естественное слияние).
+    /// </summary>
+    private sealed class RunCursor : IDisposable
+    {
+        private readonly CsvRecordReader _reader;
+        private readonly Func<CsvRecord, string> _keyOf;
+        private long _limit = long.MaxValue;
+        private long _taken;
+
+        public RunCursor(string path, char delimiter, Func<CsvRecord, string> keyOf, bool detectBoundaries, bool isTemporary)
+        {
+            _keyOf = keyOf;
+            Name = Path.GetFileName(path);
+            DetectsBoundaries = detectBoundaries;
+            IsTemporary = isTemporary;
+            _reader = new CsvRecordReader(path, delimiter);
+            Head = ReadNext();
+        }
+
+        public string Name { get; }
+
+        public bool DetectsBoundaries { get; }
+
+        public bool IsTemporary { get; }
+
+        public CsvRecord? Head { get; private set; }
+
+        public bool RunEnded { get; set; }
+
+        public bool HasRecord => Head != null && !RunEnded && _taken < _limit;
+
+        public string KeyText => Head is null ? string.Empty : _keyOf(Head);
+
+        public void StartRun(long limit)
+        {
+            _limit = limit;
+            _taken = 0;
+            RunEnded = false;
+        }
+
+        /// <summary>Переходит к следующей записи файла (текущая голова уже обработана).</summary>
+        public void Advance()
+        {
+            Head = ReadNext();
+            _taken++;
+        }
+
+        public void Dispose() => _reader.Dispose();
+
+        private CsvRecord? ReadNext() => _reader.Read() is { } row ? new CsvRecord(row) : null;
+    }
+
     private sealed class SortContext(
         string[] headers,
         ExternalSortOptions options,
@@ -732,7 +963,10 @@ public static class ExternalSorter
 
         public string TempDirectory { get; } = tempDirectory;
 
-        public List<string> Runs { get; } = [];
+        /// <summary>Файлы, в которые распределены серии текущего прохода.</summary>
+        public List<string> Parts { get; } = [];
+
+        public int RunsInPass { get; set; }
 
         public long Moves { get; set; }
 

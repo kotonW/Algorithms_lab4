@@ -16,7 +16,7 @@ public sealed record ExternalSortOptions
 
     public ExternalSortMethod Method { get; init; } = ExternalSortMethod.DirectMerge;
 
-    /// <summary>Размер блока, который сортируется в оперативной памяти за один раз.</summary>
+    /// <summary>Не используется: записи больше не сортируются блоками в памяти. Свойство оставлено для совместимости.</summary>
     public int RunSize { get; init; } = 8;
 
     /// <summary>Количество серий, сливаемых за один проход (для многопутевого слияния).</summary>

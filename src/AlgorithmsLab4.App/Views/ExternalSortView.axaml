@@ -13,7 +13,7 @@
           <TextBlock Classes="section" Text="ЗАДАНИЕ 2 · ВНЕШНЯЯ СОРТИРОВКА" />
           <TextBlock Classes="page-title" Text="Сортировка таблицы методом слияния" />
           <TextBlock Classes="muted" MaxWidth="1000"
-                     Text="Таблица читается из CSV-файла и сортируется по выбранной колонке. Пользователь выбирает метод слияния, ключ, направление и фильтр. Промежуточные серии сохраняются в файлы, поэтому программа показывает настоящие шаги внешней сортировки, а результат записывается в отдельный CSV-файл." />
+                     Text="Таблица читается из CSV-файла и сортируется по выбранной колонке. Пользователь выбирает метод слияния, ключ, направление и фильтр. Все методы работают только через слияние файлов: в памяти одновременно две записи, и каждое сравнение показано отдельным шагом. Результат записывается в отдельный CSV-файл." />
         </StackPanel>
 
         <Border Grid.Column="1" Classes="panel" Padding="14" Width="330" VerticalAlignment="Top">
@@ -57,7 +57,7 @@
 
           <TextBlock Classes="muted" Text="{Binding FileInfo}" />
 
-          <Grid ColumnDefinitions="1.2*,1*,1.9*,0.65*,0.65*" ColumnSpacing="12">
+          <Grid ColumnDefinitions="1.2*,1*,1.9*,0.8*" ColumnSpacing="12">
             <StackPanel Spacing="5">
               <TextBlock Classes="section" Text="КЛЮЧЕВАЯ КОЛОНКА" Margin="0" />
               <ComboBox ItemsSource="{Binding Columns}"
@@ -93,13 +93,6 @@
             </StackPanel>
 
             <StackPanel Grid.Column="3" Spacing="5">
-              <TextBlock Classes="section" Text="БЛОК" Margin="0" />
-              <ComboBox ItemsSource="{Binding RunSizes}"
-                        SelectedItem="{Binding SelectedRunSize}"
-                        IsEnabled="{Binding CanInteract}" />
-            </StackPanel>
-
-            <StackPanel Grid.Column="4" Spacing="5">
               <TextBlock Classes="section" Text="FAN-IN" Margin="0" />
               <ComboBox ItemsSource="{Binding FanIns}"
                         SelectedItem="{Binding SelectedFanIn}"

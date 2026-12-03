@@ -71,9 +71,6 @@ public sealed partial class ExternalSortViewModel : ViewModelBase
     private ExternalMethodOption _selectedMethod;
 
     [ObservableProperty]
-    private int _selectedRunSize = 8;
-
-    [ObservableProperty]
     private int _selectedFanIn = 3;
 
     [ObservableProperty]
@@ -122,19 +119,18 @@ public sealed partial class ExternalSortViewModel : ViewModelBase
             new ExternalMethodOption(
                 ExternalSortMethod.DirectMerge,
                 "Прямое слияние",
-                "Входные записи разбиваются на блоки фиксированного размера, каждый блок сортируется в памяти, затем блоки попарно сливаются."),
+                "Серии длиной 1, 2, 4, … раскладываются по двум файлам и попарно сливаются. В памяти — только две сравниваемые записи."),
             new ExternalMethodOption(
                 ExternalSortMethod.NaturalMerge,
                 "Естественное слияние",
-                "Сначала из входного файла выделяются уже упорядоченные серии, затем они сливаются между собой. Если данные почти отсортированы, серий будет мало."),
+                "Серии — уже упорядоченные участки файла; их границы находятся сравнением соседних записей. Серии сливаются попарно из двух файлов."),
             new ExternalMethodOption(
                 ExternalSortMethod.MultiwayMerge,
                 "Многопутевое слияние",
-                "За один проход сливаются сразу несколько серий (например, четыре). Это уменьшает число проходов по файлам."),
+                "Серии раскладываются по нескольким файлам (fan-in), а сливаются цепочкой попарных слияний: одновременно сравниваются только два файла. Проходов меньше."),
         ];
 
         _selectedMethod = Methods[0];
-        RunSizes = [2, 3, 4, 5, 8, 10, 16, 32];
         FanIns = [2, 3, 4, 5, 6];
 
         _samplePath = PrepareSamplePath();
@@ -221,8 +217,6 @@ public sealed partial class ExternalSortViewModel : ViewModelBase
     }
 
     public IReadOnlyList<ExternalMethodOption> Methods { get; }
-
-    public IReadOnlyList<int> RunSizes { get; }
 
     public IReadOnlyList<int> FanIns { get; }
 
@@ -446,7 +440,6 @@ public sealed partial class ExternalSortViewModel : ViewModelBase
             KeyColumnName = SelectedKeyColumn.Name,
             Descending = Descending,
             Method = SelectedMethod.Value,
-            RunSize = SelectedRunSize,
             FanIn = SelectedFanIn,
             FilterColumnIndex = HasFilter ? SelectedFilterColumn.Index : -1,
             FilterValue = HasFilter ? SelectedFilterValue : null,
@@ -509,7 +502,7 @@ public sealed partial class ExternalSortViewModel : ViewModelBase
         Explanation = _startExplanation;
 
         AppendLog(
-            $"Старт: {SelectedMethod.Title}; ключ «{SelectedKeyColumn.Name}»; {DirectionLabel}; блок {SelectedRunSize}; шагов — {steps.Count}.",
+            $"Старт: {SelectedMethod.Title}; ключ «{SelectedKeyColumn.Name}»; {DirectionLabel}; шагов — {steps.Count}.",
             AppPalette.Accent);
 
         NotifyStateChanged();
@@ -795,7 +788,6 @@ public sealed partial class ExternalSortViewModel : ViewModelBase
         }
 
         SelectedMethod = Methods.First(method => method.Value == ExternalSortMethod.DirectMerge);
-        SelectedRunSize = 5;
         Descending = false;
 
         var continent = FilterColumns.FirstOrDefault(column => column.Name == "Континент");
@@ -810,7 +802,7 @@ public sealed partial class ExternalSortViewModel : ViewModelBase
         }
 
         Status = "Пример из задания: страны Европы по возрастанию населения.";
-        Explanation = "Можно нажать «Старт» — программа покажет блоки, сравнения и слияние файлов.";
+        Explanation = "Можно нажать «Старт» — программа покажет каждое сравнение и запись при слиянии файлов.";
     }
 
     private void RefreshFilterValues()
